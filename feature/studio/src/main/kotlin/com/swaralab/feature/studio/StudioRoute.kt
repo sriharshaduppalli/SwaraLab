@@ -332,15 +332,27 @@ fun StudioRoute(
     var showBackingDesk by remember { mutableStateOf(false) }
     var karaokePrep by remember { mutableStateOf(false) }
 
-    val studioOverlayOpen = editingTitle || editingLyrics || pickingRoute || showMusical
+    val studioOverlayOpen = editingTitle || editingLyrics || pickingRoute || showMusical || showBackingDesk
     BackHandler(isCapturing) { confirmLeave = true }
     BackHandler(pendingKeep != null && !isCapturing) { }
     BackHandler(!isCapturing && pendingKeep == null && karaokePrep) { karaokePrep = false }
+    BackHandler(!isCapturing && pendingKeep == null && state.kind == SessionKind.PRACTICE) {
+        viewModel.exitPractice()
+        karaokePrep = false
+    }
     BackHandler(!isCapturing && pendingKeep == null && studioOverlayOpen) {
         editingTitle = false
         editingLyrics = false
         pickingRoute = false
         showMusical = false
+        // Back on the "Song from this phone" desk means "cancel this import
+        // flow" — the pending auto-record goes with it.
+        recordAfterImport = false
+        showBackingDesk = false
+    }
+    BackHandler(showMicRationale || showReadRationale) {
+        showMicRationale = false
+        showReadRationale = false
     }
 
     DisposableEffect(isCapturing) {

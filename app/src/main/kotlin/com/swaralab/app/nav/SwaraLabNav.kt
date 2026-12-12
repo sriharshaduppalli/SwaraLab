@@ -134,6 +134,10 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
         }
         tabScope.launch { tabPager.animateScrollToPage(index) }
     }
+    // System back on any tab returns to Home instead of leaving the app.
+    androidx.activity.compose.BackHandler(enabled = route == Routes.HOME && tabPager.currentPage != 0) {
+        tabScope.launch { tabPager.animateScrollToPage(0) }
+    }
     var appLanguage by remember {
         mutableStateOf(AppLanguage.fromTag(graph.appSettings.uiLanguage()))
     }
