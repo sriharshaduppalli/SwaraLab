@@ -76,7 +76,9 @@ fun OnboardingRoute(
                 .padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.weight(1f))
+            // The pager owns the whole space between the top and the controls —
+            // the flanking weight-1f spacers used to squeeze it into a sliver
+            // where page titles were cut in half.
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxWidth().weight(1f),
@@ -120,7 +122,7 @@ fun OnboardingRoute(
                     )
                 }
             }
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(20.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
