@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.swaralab.domain.audio.VocalMetrics
 import com.swaralab.domain.audio.VocalSignalAnalyzer
+import com.swaralab.domain.audio.VoiceGate
 import com.swaralab.domain.audio.VoiceGym
 import com.swaralab.domain.learn.GymProgressBook
 import com.swaralab.ui.BoothCanvas
@@ -91,6 +92,7 @@ private data class GymSample(
     val pitchHz: Double,
     val rmsDb: Float,
     val voiced: Boolean,
+    val displayVoiced: Boolean,
     val onset: Boolean,
     val atMs: Long,
 )
@@ -134,6 +136,8 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
             var quietSinceMs = 0L
             var lastEmitAt = 0L
             var lastOnsetMs = 0L
+            // Hysteresis + median smoothing so the meters stay calm in room noise.
+            val voiceGate = VoiceGate()
             while (recorder === audioRecord) {
                 val read = audioRecord.read(chunk, 0, chunk.size)
                 if (read <= 0) continue
@@ -142,7 +146,8 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
                 var sumSq = 0.0
                 for (i in 0 until read) sumSq += (chunk[i].toDouble() / 32768.0) * (chunk[i].toDouble() / 32768.0)
                 val rms = kotlin.math.sqrt(sumSq / read)
-                val voiced = metrics.pitchHz in 75f..1000f && rms > 0.012
+                val candidate = metrics.pitchHz in 75f..1000f && rms > 0.012
+                val voiced = voiceGate.onFrame(metrics.pitchHz.toDouble(), rms, candidate)
                 quietSinceMs = if (rms < 0.008) quietSinceMs + 43L else 0L
                 val onset = !gateHigh && rms > 0.025 && quietSinceMs > 200L && now - lastOnsetMs > 250L
                 if (onset) {
@@ -155,9 +160,10 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
                     lastEmitAt = now
                     onSample(
                         GymSample(
-                            pitchHz = metrics.pitchHz.toDouble(),
+                            pitchHz = voiceGate.stableHz,
                             rmsDb = metrics.rmsDb,
                             voiced = voiced,
+                            displayVoiced = voiceGate.holdsDisplay(),
                             onset = onset,
                             atMs = now,
                         ),
@@ -644,7 +650,7 @@ private fun TuneSaPanel(
             style = MaterialTheme.typography.bodyMedium,
             color = SwaraColors.Muted,
         )
-        CentsMeter(sample?.let { if (it.voiced) VoiceGym.centsOff(it.pitchHz, tonicHz) else null })
+        CentsMeter(sample?.let { if (it.displayVoiced) VoiceGym.centsOff(it.pitchHz, tonicHz) else null })
         verdict?.let { v ->
             HoldBar(holdMs = v.holdMs, targetMs = v.holdTargetMs)
             if (v.passed) {
@@ -690,7 +696,7 @@ private fun SargamPanel(
             OutlinedButton(onClick = { onHearTarget(hz) }, enabled = micGranted, modifier = Modifier.fillMaxWidth()) {
                 Text("Hear the target note")
             }
-            CentsMeter(sample?.let { s -> if (s.voiced) VoiceGym.centsOff(s.pitchHz, hz) else null })
+            CentsMeter(sample?.let { s -> if (s.displayVoiced) VoiceGym.centsOff(s.pitchHz, hz) else null })
         }
         Text(
             text = "Progress: ${(step?.noteIndex ?: 0)}/${SWARA_STEPS.size}",
@@ -870,7 +876,7 @@ private fun SlidePanel(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
-        CentsMeter(sample?.let { s -> if (s.voiced) VoiceGym.centsOff(s.pitchHz, targetHz) else null })
+        CentsMeter(sample?.let { s -> if (s.displayVoiced) VoiceGym.centsOff(s.pitchHz, targetHz) else null })
         Text(
             text = "Full slides completed: ${step?.reps ?: 0}",
             style = MaterialTheme.typography.titleMedium,
