@@ -85,6 +85,7 @@ enum class GymExercise(val label: String) {
     BEAT("Sing in Beat"),
     QUICK_MATCH("Quick Match · 60s"),
     SLIDE("Sa–Pa–Sa Slide"),
+    HOLD_NOTE("Hold the Note"),
     BREATH("4·4·4 Breath"),
 }
 
@@ -326,6 +327,14 @@ fun VoiceGymRoute(
         metronomeOn = false
         quickFireRunning = false
         breathStart = -1L
+        // Bank the sustain result before leaving the exercise.
+        if (exercise == GymExercise.HOLD_NOTE && sustainLongest > 0L) {
+            runCatching {
+                gymProgress?.update {
+                    GymProgressBook.withSustain(it, java.time.LocalDate.now().toEpochDay(), sustainLongest)
+                }
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -366,6 +375,11 @@ fun VoiceGymRoute(
             }
             GymExercise.SLIDE -> {
                 slideStep = slideCoach.onSample(sample.voiced, sample.pitchHz, dtMs = 40L)
+            }
+            GymExercise.HOLD_NOTE -> {
+                val cents = if (sample.voiced) VoiceGym.centsOff(sample.pitchHz, tonicHz) else 0.0
+                sustainTracker.onSample(sample.voiced, cents, dtMs = 40L)
+                sustainLongest = sustainTracker.longestSteadyMs
             }
             GymExercise.BREATH -> Unit
         }
@@ -596,6 +610,16 @@ fun VoiceGymRoute(
                         slideStep = null
                     },
                 )
+                GymExercise.HOLD_NOTE -> HoldNotePanel(
+                    longestSteadyMs = sustainLongest,
+                    tonicHz = tonicHz,
+                    micGranted = micGranted,
+                    sample = lastSample,
+                    onReset = {
+                        sustainTracker.reset()
+                        sustainLongest = 0L
+                    },
+                )
                 GymExercise.BREATH -> BreathPanel(
                     started = breathStart >= 0,
                     elapsedMs = if (breathStart >= 0) breathNow else 0L,
@@ -801,6 +825,40 @@ private fun HoldBar(holdMs: Long, targetMs: Long) {
         color = SwaraColors.Teal,
         trackColor = SwaraColors.Line,
     )
+}
+
+@Composable
+private fun HoldNotePanel(
+    longestSteadyMs: Long,
+    tonicHz: Double,
+    micGranted: Boolean,
+    sample: GymSample?,
+    onReset: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "Breath control builds long phrases: sing a steady \"aa\" on your Sa and keep it inside the band for as long as you can.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = SwaraColors.Muted,
+        )
+        Text(
+            text = "Steady hold: %.1fs".format(longestSteadyMs / 1000.0),
+            style = MaterialTheme.typography.headlineLarge,
+            color = SwaraColors.Teal,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        CentsMeter(sample?.let { s -> if (s.displayVoiced) VoiceGym.centsOff(s.pitchHz, tonicHz) else null })
+        Text(
+            text = "Aim for 8+ seconds without wobbling out of the band.",
+            style = MaterialTheme.typography.bodySmall,
+            color = SwaraColors.Muted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedButton(onClick = onReset, enabled = micGranted, modifier = Modifier.fillMaxWidth()) { Text("Reset") }
+    }
 }
 
 @Composable

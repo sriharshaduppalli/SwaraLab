@@ -1074,7 +1074,8 @@ internal fun MusicalSetupCard(
                 FilterChip(
                     selected = headphoneFx,
                     onClick = { onHeadphoneFx(!headphoneFx) },
-                    label = { Text(copy.headphoneFx) },
+                    // Same control as the FX-sheet switch — keep the wording aligned.
+                    label = { Text(if (headphoneFx) "Hear my voice ✓" else "Hear my voice") },
                 )
                 FilterChip(
                     selected = guidePlaying,

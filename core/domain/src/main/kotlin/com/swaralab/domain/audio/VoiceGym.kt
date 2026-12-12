@@ -114,6 +114,12 @@ object VoiceGym {
         var longestSteadyMs = 0L
             private set
 
+        fun reset() {
+            voicedMs = 0L
+            currentSteadyMs = 0L
+            longestSteadyMs = 0L
+        }
+
         fun onSample(voiced: Boolean, centsOff: Double, dtMs: Long) {
             if (!voiced) {
                 currentSteadyMs = 0L

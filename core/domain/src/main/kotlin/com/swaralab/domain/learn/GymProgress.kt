@@ -19,6 +19,7 @@ data class GymProgress(
     val quickMatchBest: Int = 0,
     val beatBestAccuracy: Float = 0f,
     val slideBestReps: Int = 0,
+    val sustainBestMs: Long = 0,
 ) {
     val hasAnyActivity: Boolean get() = totalExercises > 0
 }
@@ -57,6 +58,9 @@ object GymProgressBook {
 
     fun withSlide(progress: GymProgress, todayEpochDay: Long, reps: Int): GymProgress =
         record(progress.copy(slideBestReps = maxOf(progress.slideBestReps, reps.coerceAtLeast(0))), todayEpochDay)
+
+    fun withSustain(progress: GymProgress, todayEpochDay: Long, steadyMs: Long): GymProgress =
+        record(progress.copy(sustainBestMs = maxOf(progress.sustainBestMs, steadyMs.coerceAtLeast(0L))), todayEpochDay)
 }
 
 /** JSON codec so the file store can live in core/session without new plugins. */

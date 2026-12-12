@@ -410,6 +410,13 @@ private fun ColumnScope.SongCard(
                             )
                         }
                     }
+                    if (song.isRemote && song.lyricsLrcUrl == null) {
+                        Text(
+                            text = "Tip: these vintage recordings have no lyric sheet — add words with Tap-Sync after Sing.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SwaraColors.Muted,
+                        )
+                    }
                 }
                 Button(
                     onClick = onSing,
