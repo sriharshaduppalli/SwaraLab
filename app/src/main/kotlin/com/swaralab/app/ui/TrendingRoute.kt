@@ -205,6 +205,11 @@ fun TrendingRoute(
                     rightsConfirmed = true,
                 )
                 if (edit !is SessionEdit.Applied) error("import rejected")
+                // Public-domain classics ship their timed lyrics inline.
+                val inlineLrc = TrendingLoops.lrcFor(song) ?: song.lyricsLrc
+                if (inlineLrc != null) {
+                    runCatching { updateLyrics(sessionId, inlineLrc) }
+                }
                 val lrcUrl = song.lyricsLrcUrl
                 if (lrcUrl != null) {
                     runCatching {
@@ -384,6 +389,15 @@ private fun ColumnScope.SongCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (TrendingLoops.lrcFor(song) != null) {
+                        Text(
+                            text = "Lyrics included · word-paint karaoke",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SwaraColors.Gold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (onPreview != null && !song.isRemote) {
                         androidx.compose.material3.TextButton(
                             onClick = onPreview,

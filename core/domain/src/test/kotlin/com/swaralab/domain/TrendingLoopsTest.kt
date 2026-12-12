@@ -65,6 +65,36 @@ class TrendingLoopsTest {
     }
 
     @Test
+    fun publicDomainClassicsRenderWithTimedLyrics() {
+        val dir = Files.createTempDirectory("classics").toFile()
+        try {
+            assertTrue("should ship several classics", TrendingLoops.classics.size >= 5)
+            TrendingLoops.classics.forEach { classic ->
+                assertTrue("every classic needs lyrics", classic.phrases.all { it.lyric.isNotBlank() })
+                assertTrue(
+                    "every classic phrase needs notes",
+                    classic.phrases.all { it.notes.isNotEmpty() && it.notes.sumOf { n -> n.beats } > 0.0 },
+                )
+            }
+            val song = TrendingLoops.catalog.first { it.classicId != null }
+            val out = File(dir, "classic.wav")
+            assertTrue("classic should render", TrendingLoops.render(song, out))
+            val expected = 44L + TrendingLoops.durationMs(song) * 48L * 4L
+            assertTrue(
+                "classic length should match its phrase beats, bytes=${out.length()} expected=$expected",
+                kotlin.math.abs(out.length() - expected) < 0.6 * 48_000 * 4,
+            )
+            val lrc = TrendingLoops.lrcFor(song)
+            assertTrue("classic must produce an LRC sheet", lrc != null && lrc.isNotBlank())
+            val lines = lrc!!.lines().filter { it.isNotBlank() }
+            assertEquals("one LRC line per phrase", song.let { TrendingLoops.classicById(it.classicId!!) }!!.phrases.size, lines.size)
+            assertTrue("LRC lines must carry a timestamp + words", lines.all { it.startsWith("[") && it.contains("]") && it.substringAfter(']').isNotBlank() })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun previewVariantSkipsTheEdgeFadesForSeamlessLooping() {
         val dir = Files.createTempDirectory("trending-preview").toFile()
         try {

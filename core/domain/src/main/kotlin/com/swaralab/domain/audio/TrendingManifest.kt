@@ -23,6 +23,7 @@ data class TrendingManifestSong(
     val audioUrl: String? = null,
     val sourcePage: String? = null,
     val lyricsLrcUrl: String? = null,
+    val lyricsLrc: String? = null,
     val blurb: String = "",
 )
 
@@ -56,6 +57,7 @@ object TrendingManifestParser {
                 audioUrl = dto.audioUrl?.takeIf { it.startsWith("http") },
                 sourcePage = dto.sourcePage,
                 lyricsLrcUrl = dto.lyricsLrcUrl?.takeIf { it.startsWith("http") },
+                lyricsLrc = dto.lyricsLrc?.takeIf { it.isNotBlank() },
                 blurb = dto.blurb,
             )
         }

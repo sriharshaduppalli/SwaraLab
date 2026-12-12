@@ -28,6 +28,8 @@ data class TrendingSong(
     val audioUrl: String? = null,
     val sourcePage: String? = null,
     val lyricsLrcUrl: String? = null,
+    val lyricsLrc: String? = null,
+    val classicId: String? = null,
     val blurb: String = "",
 ) {
     /** Remote entries stream from the manifest; the rest are synthesized on-device. */
@@ -78,16 +80,304 @@ object TrendingLoops {
         TrendingSong("pune-bhakti-morning", "Pune Bhakti Morning", "SwaraLab Studio Band", "Marathi", "Bhairav", 76, "E"),
         // Punjabi.
         TrendingSong("punjabi-dhol-celebration", "Punjabi Dhol Celebration", "SwaraLab Studio Band", "Punjabi", "Desh", 132, "G"),
+        // Lane 2: public-domain compositions re-performed by SwaraLab —
+        // centuries-old words, our arrangement and recording, lyrics included.
+        TrendingSong("classic-vaishnav-janato", "Vaishnav Jan To (Narsinh Mehta)", "Traditional · SwaraLab arrangement", "Gujarati", "Kafi", 88, "C", license = "Public domain composition · SwaraLab recording · free to sing & share", classicId = "vaishnav-janato"),
+        TrendingSong("classic-girdhar-gopal", "Mere To Girdhar Gopal (Meera)", "Traditional · SwaraLab arrangement", "Hindi", "Bhairavi", 76, "C", license = "Public domain composition · SwaraLab recording · free to sing & share", classicId = "girdhar-gopal"),
+        TrendingSong("classic-bhagyada-lakshmi", "Bhagyada Lakshmi Baramma (Purandara Dasa)", "Traditional · SwaraLab arrangement", "Kannada", "Mohana", 88, "C", license = "Public domain composition · SwaraLab recording · free to sing & share", classicId = "bhagyada-lakshmi"),
+        TrendingSong("classic-achamillai", "Achamillai Achamillai (Bharathiyar)", "Traditional · SwaraLab arrangement", "Tamil", "Major", 96, "C", license = "Public domain composition · SwaraLab recording · free to sing & share", classicId = "achamillai"),
+        TrendingSong("classic-kondalalo", "Kondalalo Nelakonna (Annamacharya)", "Traditional · SwaraLab arrangement", "Telugu", "Mohana", 84, "C", license = "Public domain composition · SwaraLab recording · free to sing & share", classicId = "kondalalo"),
     )
 
     fun byId(id: String): TrendingSong? = catalog.firstOrNull { it.id == id }
 
-    fun durationMs(song: TrendingSong): Long = (BARS * 4 * 60_000L) / song.tempoBpm.coerceAtLeast(30)
+    fun durationMs(song: TrendingSong): Long {
+        val classic = song.classicId?.let { classicById(it) }
+        if (classic != null) return classicDurationMs(song, classic)
+        return (BARS * 4 * 60_000L) / song.tempoBpm.coerceAtLeast(30)
+    }
 
     /** Renders the backing loop as a 48 kHz stereo 16-bit WAV at [outFile].
      *  [fadeEdges] applies the gentle start/end fades the studio expects; the
      *  Trending preview passes false so the seamless loop has no volume dip. */
-    fun render(song: TrendingSong, outFile: File, fadeEdges: Boolean = true): Boolean = runCatching {
+    fun render(song: TrendingSong, outFile: File, fadeEdges: Boolean = true): Boolean {
+        val classic = song.classicId?.let { classicById(it) }
+        return if (classic != null) renderClassic(song, classic, outFile, fadeEdges)
+        else renderLoop(song, outFile, fadeEdges)
+    }
+
+    fun lrcFor(song: TrendingSong): String? {
+        val classic = song.classicId?.let { classicById(it) } ?: return song.lyricsLrc
+        return classicToLrc(song, classic)
+    }
+
+    // ---------------------------------------------------------------------
+    // Lane 2: public-domain compositions, re-performed by SwaraLab.
+    // The words are centuries-old (Meera, Narsinh Mehta, Purandara Dasa,
+    // Bharathiyar, Annamacharya); the arrangement and recording are ours, so
+    // every classic is fully ours to distribute — music, words, and voice.
+    // ---------------------------------------------------------------------
+
+    data class ClassicNote(val degree: Int, val beats: Double) {
+        companion object {
+            fun rest(beats: Double) = ClassicNote(degree = -1, beats = beats)
+        }
+    }
+
+    data class ClassicPhrase(val notes: List<ClassicNote>, val lyric: String)
+
+    data class ClassicSong(
+        val id: String,
+        val language: String,
+        val raga: String,
+        val tempoBpm: Int,
+        val phrases: List<ClassicPhrase>,
+        val introBeats: Int = 4,
+    )
+
+    val classics: List<ClassicSong> = listOf(
+        ClassicSong(
+            id = "vaishnav-janato",
+            language = "Gujarati",
+            raga = "Kafi",
+            tempoBpm = 88,
+            phrases = listOf(
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(0, 0.5), ClassicNote(1, 0.5), ClassicNote(3, 1.0), ClassicNote(5, 1.0),
+                        ClassicNote(4, 1.0), ClassicNote(3, 1.0), ClassicNote(2, 1.0), ClassicNote(0, 2.0),
+                    ),
+                    lyric = "વૈષ્ણવ જન તે તેને કહિયે, જે પીડ પરાયી જાણે રે",
+                ),
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(2, 0.5), ClassicNote(3, 0.5), ClassicNote(5, 1.0), ClassicNote(7, 1.0),
+                        ClassicNote(5, 1.0), ClassicNote(4, 1.0), ClassicNote(3, 1.0), ClassicNote(1, 1.0),
+                        ClassicNote(0, 2.0),
+                    ),
+                    lyric = "પરદુઃખે ઉપકાર કરે, તથૈ મા ભાખખે ન રે",
+                ),
+            ),
+        ),
+        ClassicSong(
+            id = "girdhar-gopal",
+            language = "Hindi",
+            raga = "Bhairavi",
+            tempoBpm = 76,
+            phrases = listOf(
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(0, 1.0), ClassicNote(1, 1.0), ClassicNote(2, 1.0), ClassicNote(3, 1.0),
+                        ClassicNote(5, 2.0), ClassicNote(3, 2.0),
+                    ),
+                    lyric = "मेरे तो गिरधर गोपाल, दूसरो न कोई",
+                ),
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(5, 1.0), ClassicNote(4, 1.0), ClassicNote(3, 1.0), ClassicNote(2, 1.0),
+                        ClassicNote(1, 1.0), ClassicNote(0, 3.0),
+                    ),
+                    lyric = "जो कोई खोजे तो मीरा मन में है",
+                ),
+            ),
+        ),
+        ClassicSong(
+            id = "bhagyada-lakshmi",
+            language = "Kannada",
+            raga = "Mohana",
+            tempoBpm = 88,
+            phrases = listOf(
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(0, 1.0), ClassicNote(1, 1.0), ClassicNote(2, 2.0), ClassicNote(4, 2.0),
+                        ClassicNote(2, 2.0),
+                    ),
+                    lyric = "ಭಾಗ್ಯದ ಲಕ್ಷ್ಮಿ ಬಾರಮ್ಮ",
+                ),
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(4, 1.0), ClassicNote(5, 1.0), ClassicNote(7, 2.0), ClassicNote(5, 1.0),
+                        ClassicNote(4, 1.0), ClassicNote(2, 2.0),
+                    ),
+                    lyric = "ನಮ್ಮಮ್ಮ ಸೌಭಾಗ್ಯದ ಲಕ್ಷ್ಮಿ ಬಾರಮ್ಮ",
+                ),
+            ),
+        ),
+        ClassicSong(
+            id = "achamillai",
+            language = "Tamil",
+            raga = "Major",
+            tempoBpm = 96,
+            phrases = listOf(
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(0, 0.5), ClassicNote(2, 0.5), ClassicNote(4, 1.0), ClassicNote(5, 1.0),
+                        ClassicNote(4, 1.0), ClassicNote(2, 1.0), ClassicNote(1, 1.0), ClassicNote(0, 2.0),
+                    ),
+                    lyric = "அச்சமில்லை அச்சமில்லை அச்சம் என்பதில்லையே",
+                ),
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(2, 0.5), ClassicNote(4, 0.5), ClassicNote(5, 1.0), ClassicNote(7, 1.0),
+                        ClassicNote(5, 1.0), ClassicNote(4, 1.0), ClassicNote(2, 1.0), ClassicNote(0, 2.0),
+                    ),
+                    lyric = "உச்சி முடிச்சு வைத்து நான் அடைந்து விட்டேன்",
+                ),
+            ),
+        ),
+        ClassicSong(
+            id = "kondalalo",
+            language = "Telugu",
+            raga = "Mohana",
+            tempoBpm = 84,
+            phrases = listOf(
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(0, 1.0), ClassicNote(1, 1.0), ClassicNote(2, 1.0), ClassicNote(4, 2.0),
+                        ClassicNote(2, 2.0), ClassicNote(0, 1.0),
+                    ),
+                    lyric = "కొండలలో నెలకొన్న కొనేటి రాయనివాడు",
+                ),
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(2, 1.0), ClassicNote(4, 1.0), ClassicNote(5, 1.0), ClassicNote(7, 1.0),
+                        ClassicNote(5, 1.0), ClassicNote(4, 1.0), ClassicNote(2, 2.0),
+                    ),
+                    lyric = "గಲುಡುಗು ಬಾಲುಡ ಗಲುಡುಗು ಸಿರಿ ಮುಡುಲ",
+                ),
+            ),
+        ),
+    )
+
+    fun classicById(id: String): ClassicSong? = classics.firstOrNull { it.id == id }
+
+    fun classicTotalBeats(classic: ClassicSong): Double =
+        classic.introBeats + classic.phrases.sumOf { phrase -> phrase.notes.sumOf { it.beats } } + 2.0
+
+    fun classicDurationMs(song: TrendingSong, classic: ClassicSong): Long {
+        val beatSec = 60.0 / song.tempoBpm.coerceAtLeast(30)
+        return (classicTotalBeats(classic) * beatSec * 1000.0).toLong().coerceAtLeast(4_000L)
+    }
+
+    /** Auto-generated timed lyrics: each phrase start becomes an LRC line. */
+    fun classicToLrc(song: TrendingSong, classic: ClassicSong): String {
+        val beatSec = 60.0 / song.tempoBpm.coerceAtLeast(30)
+        val builder = StringBuilder()
+        var beat = classic.introBeats.toDouble()
+        classic.phrases.forEach { phrase ->
+            val ms = (beat * beatSec * 1000.0).toLong()
+            val minutes = ms / 60_000
+            val seconds = (ms % 60_000) / 1000.0
+            builder.append("[%1$02d:%2$04.1f]".format(minutes, seconds)).append(phrase.lyric).append('\n')
+            beat += phrase.notes.sumOf { it.beats }
+        }
+        return builder.toString().trim()
+    }
+
+    private fun renderClassic(
+        song: TrendingSong,
+        classic: ClassicSong,
+        outFile: File,
+        fadeEdges: Boolean,
+    ): Boolean = runCatching {
+        val rate = 48_000
+        val beatSec = 60.0 / song.tempoBpm.coerceAtLeast(30)
+        val total = (classicTotalBeats(classic) * beatSec * rate).toInt().coerceAtLeast(rate)
+        val tonic = tonicHz(song.keyName)
+        val scale = scaleFor(classic.raga)
+        val left = FloatArray(total)
+        val right = FloatArray(total)
+
+        // Tanpura drone throughout, exactly like the loops.
+        val sa = tonic
+        val pa = tonic * 1.5
+        val saUp = tonic * 2.0
+        for (i in 0 until total) {
+            val t = i / rate.toDouble()
+            val wobble = 1.0 + 0.012 * sin(2.0 * PI * 0.35 * t)
+            var v = 0.30 * sin(2.0 * PI * sa * t * wobble) +
+                0.15 * sin(2.0 * PI * pa * t * wobble * 1.002) +
+                0.09 * sin(2.0 * PI * saUp * t * wobble * 0.998) +
+                0.05 * sin(2.0 * PI * sa * 2.0 * t)
+            left[i] += (v * 0.9).toFloat()
+            right[i] += (v * 0.78).toFloat()
+        }
+
+        // Soft pulse on every beat, accented on each phrase start.
+        val phraseStartBeats = buildList {
+            var b = classic.introBeats.toDouble()
+            classic.phrases.forEach { phrase -> add(b); b += phrase.notes.sumOf { it.beats } }
+        }
+        val totalBeats = classicTotalBeats(classic).toInt()
+        for (beat in 0 until totalBeats) {
+            val startSample = (beat * beatSec * rate).toInt()
+            val tickSamples = (0.055 * rate).toInt()
+            val accent = beat % 4 == 0 || phraseStartBeats.any { it.toInt() == beat }
+            val freq = if (accent) 1_350.0 else 880.0
+            val amp = if (accent) 0.09 else 0.045
+            for (i in 0 until tickSamples) {
+                val idx = startSample + i
+                if (idx >= total) break
+                val t = i / rate.toDouble()
+                val v = amp * exp(-t * 55.0) * sin(2.0 * PI * freq * t)
+                left[idx] += v.toFloat()
+                right[idx] += v.toFloat()
+            }
+        }
+
+        // Composition melody: each phrase walks the raga with real note lengths.
+        var beatCursor = classic.introBeats.toDouble()
+        classic.phrases.forEach { phrase ->
+            phrase.notes.forEach { note ->
+                if (note.degree < 0) {
+                    beatCursor += note.beats
+                    return@forEach
+                }
+                val semis = scale[note.degree % scale.size] + 12 * (note.degree / scale.size)
+                val hz = tonic * 2.0 * 2.0.pow(semis / 12.0)
+                val startSample = (beatCursor * beatSec * rate).toInt()
+                val noteSamples = (note.beats * beatSec * rate).toInt().coerceAtLeast(1)
+                val releaseSamples = (0.10 * rate).toInt().coerceAtMost(noteSamples / 3)
+                for (i in 0 until noteSamples) {
+                    val idx = startSample + i
+                    if (idx >= total) break
+                    val t = i / rate.toDouble()
+                    val attack = min(1.0, t / 0.045)
+                    val release = min(1.0, (noteSamples - i).toDouble() / releaseSamples.coerceAtLeast(1))
+                    val env = attack.coerceIn(0.0, 1.0) * release.coerceIn(0.0, 1.0)
+                    val vibrato = 1.0 + 0.004 * sin(2.0 * PI * 5.2 * t)
+                    val v = 0.20 * env * sin(2.0 * PI * hz * t * vibrato)
+                    left[idx] += v.toFloat()
+                    right[idx] += (v * 0.92).toFloat()
+                }
+                beatCursor += note.beats
+            }
+        }
+
+        var peak = 1e-6f
+        for (i in 0 until total) {
+            peak = maxOf(peak, kotlin.math.abs(left[i]), kotlin.math.abs(right[i]))
+        }
+        val gain = (0.70f / peak).coerceIn(0.2f, 2.4f)
+        val fadeSamples = (0.30 * rate).toInt()
+        for (i in 0 until total) {
+            var g = gain
+            if (fadeEdges) {
+                if (i < fadeSamples) g *= i.toFloat() / fadeSamples
+                val tail = total - 1 - i
+                if (tail < fadeSamples) g *= tail.toFloat() / fadeSamples
+            }
+            left[i] = (left[i] * g).coerceIn(-1f, 1f)
+            right[i] = (right[i] * g).coerceIn(-1f, 1f)
+        }
+        writeStereoWav16(outFile, left, right, rate)
+        outFile.isFile && outFile.length() > 44L
+    }.getOrDefault(false)
+
+    /** Renders the backing loop as a 48 kHz stereo 16-bit WAV at [outFile].
+     *  [fadeEdges] applies the gentle start/end fades the studio expects; the
+     *  Trending preview passes false so the seamless loop has no volume dip. */
+    private fun renderLoop(song: TrendingSong, outFile: File, fadeEdges: Boolean): Boolean = runCatching {
         val rate = 48_000
         val beatSec = 60.0 / song.tempoBpm.coerceIn(40, 180)
         val total = (BARS * 4 * beatSec * rate).toInt().coerceAtLeast(rate)
