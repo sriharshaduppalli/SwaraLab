@@ -8,6 +8,7 @@ import com.swaralab.engine.render.CompactAudioEncoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -26,19 +27,28 @@ class CoroutineTakeConversion(
         aacAbsolutePath: String,
     ) {
         scope.launch {
-            val wav = File(wavAbsolutePath)
-            val aac = File(aacAbsolutePath)
-            val relative = aacAbsolutePath.substringAfter("swaralab/projects/$sessionId/").ifBlank {
-                "media/takes/$takeId.m4a"
+            // Wait before converting: the singer usually starts the next take
+            // right away, and a full-take read + AAC encode competing with live
+            // audio showed up as hiccups in the new recording.
+            delay(10_000L)
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+            try {
+                val wav = File(wavAbsolutePath)
+                val aac = File(aacAbsolutePath)
+                val relative = aacAbsolutePath.substringAfter("swaralab/projects/$sessionId/").ifBlank {
+                    "media/takes/$takeId.m4a"
+                }
+                val pcm = WavPcm.readMono(wav)
+                val ok = pcm != null && CompactAudioEncoder.writeAacM4a(aac, pcm.sampleRate, pcm.samples)
+                catalog.markConversion(
+                    sessionId,
+                    takeId,
+                    if (ok) ConversionStatus.DONE else ConversionStatus.FAILED,
+                    if (ok) relative else null,
+                )
+            } finally {
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT) }
             }
-            val pcm = WavPcm.readMono(wav)
-            val ok = pcm != null && CompactAudioEncoder.writeAacM4a(aac, pcm.sampleRate, pcm.samples)
-            catalog.markConversion(
-                sessionId,
-                takeId,
-                if (ok) ConversionStatus.DONE else ConversionStatus.FAILED,
-                if (ok) relative else null,
-            )
         }
     }
 }
