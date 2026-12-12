@@ -18,7 +18,8 @@ class OfflineTrackProcessor : TrackProcessor {
         if (config.isIdentity()) {
             return@withContext false
         }
-        val pcm = BackingPcm.loadMono48k(input) ?: return@withContext false
+        val bed = BackingPcm.loadMono48k(input) ?: return@withContext false
+        val pcm = bed.pcm
         onProgress(0.35f)
         val warped = PcmWarp.shiftAndStretch(
             samples = PcmWarp.toFloat(pcm),

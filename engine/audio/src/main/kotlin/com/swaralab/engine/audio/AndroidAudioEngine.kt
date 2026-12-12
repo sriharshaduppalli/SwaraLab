@@ -37,6 +37,9 @@ import com.swaralab.domain.port.EngineStatus
 import com.swaralab.domain.port.FinishedTake
 import com.swaralab.domain.port.TakeControl
 import com.swaralab.domain.port.isLive
+import android.content.Context
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,6 +78,7 @@ class AndroidAudioEngine(
     private val projectsRoot: File,
     private val ids: IdGenerator = UuidIdGenerator(),
     private val allowEmulatorTestTone: Boolean = false,
+    private val appContext: Context? = null,
 ) : AudioEngine {
     private val trackProcessor = FfmpegTrackProcessor()
     private val pitchPipeline = PitchAnalysisPipeline()
@@ -141,6 +145,86 @@ class AndroidAudioEngine(
 
     @Volatile
     private var draftModePath: String? = null
+
+    // ---- Audio focus: notifications and other apps kept pausing playback mid-song ----
+    private val audioManager: AudioManager? =
+        appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var focusHeld = false
+    private var pausedForFocusLoss = false
+    private var focusRequest: AudioFocusRequest? = null
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> scope.launch { stopPlayback() }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pauseForFocusLoss()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> setPlaybackVolume(0.3f)
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                setPlaybackVolume(1f)
+                resumeFromFocusLoss()
+            }
+        }
+    }
+
+    private fun gainFocus() {
+        val manager = audioManager ?: return
+        if (focusHeld) return
+        focusHeld = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setOnAudioFocusChangeListener(focusListener)
+                .build()
+            focusRequest = request
+            manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } else {
+            @Suppress("DEPRECATION")
+            manager.requestAudioFocus(
+                focusListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN,
+            ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+    }
+
+    private fun abandonFocus() {
+        val manager = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { manager.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                manager.abandonAudioFocus(focusListener)
+            }
+        }
+        focusRequest = null
+        focusHeld = false
+        pausedForFocusLoss = false
+    }
+
+    private fun pauseForFocusLoss() {
+        pausedForFocusLoss = true
+        runCatching { if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause() }
+        runCatching { if (backingPlayer?.isPlaying == true) backingPlayer?.pause() }
+        runCatching { pcmTrack?.pause() }
+    }
+
+    private fun resumeFromFocusLoss() {
+        if (!pausedForFocusLoss) return
+        pausedForFocusLoss = false
+        runCatching { mediaPlayer?.takeIf { !it.isPlaying }?.start() }
+        runCatching { backingPlayer?.takeIf { !it.isPlaying }?.start() }
+        runCatching { pcmTrack?.takeIf { it.playState == AudioTrack.PLAYSTATE_PAUSED }?.play() }
+    }
+
+    private fun setPlaybackVolume(volume: Float) {
+        runCatching { mediaPlayer?.setVolume(volume, volume) }
+        runCatching { backingPlayer?.setVolume(volume, volume) }
+        runCatching { pcmTrack?.setVolume(volume) }
+    }
 
     private data class ActiveRecording(
         val sessionId: String,
@@ -438,7 +522,11 @@ class AndroidAudioEngine(
         val relative = request?.backingRelativePath ?: return null
         val file = File(File(projectsRoot, sessionId), relative)
         if (!file.isFile) return null
-        val pcm = BackingPcm.loadMono48k(file, sampleRate) ?: return null
+        val bed = BackingPcm.loadMono48k(file, sampleRate) ?: return null
+        // A song longer than the in-memory bed would stop mid-song inside the
+        // Oboe mixer — hand playback to the full-length MediaPlayer path.
+        if (bed.truncated && request.loopBacking != true) return null
+        val pcm = bed.pcm
         val alreadyWarped = relative.startsWith(SessionLayout.PROCESSED)
         if (alreadyWarped) return pcm
         val config = TrackProcessingConfig(
@@ -567,7 +655,9 @@ class AndroidAudioEngine(
                 OboeMic.setBacking(bed, request?.loopBacking == true, startFrame)
                 backingInOboe = true
             } else if (backingFile?.isFile == true) {
-                emitError(AudioEngineError.TrackDecodeFailed)
+                // Bed unavailable (e.g. the song is longer than the in-memory
+                // mixer bed): the MediaPlayer fallback below plays the full
+                // song — no error, playback continues uninterrupted.
             }
         }
         if (!backingInOboe && backingFile?.isFile == true) {
@@ -579,7 +669,12 @@ class AndroidAudioEngine(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         val pitch = Math.pow(2.0, (request?.keyShiftSemitones ?: 0) / 12.0).toFloat()
                         val speed = (request?.playbackRate ?: 1f).coerceIn(0.5f, 1.5f)
-                        playbackParams = playbackParams.setPitch(pitch).setSpeed(speed)
+                        // Only engage the playback-params DSP when actually needed —
+                        // setting it at identity pulls MediaPlayer into a Sonic
+                        // processing path that can stutter on some devices.
+                        if (pitch != 1f || speed != 1f) {
+                            playbackParams = playbackParams.setPitch(pitch).setSpeed(speed)
+                        }
                     }
                     val punch = request?.punchStartMs ?: 0L
                     val preRoll = if (punch > 0L) (request?.preRollMs ?: 0L).coerceAtLeast(0L) else 0L
@@ -670,6 +765,10 @@ class AndroidAudioEngine(
         }
 
         recordingJob = scope.launch {
+            // The capture loop runs per-sample DSP in Kotlin; keep it off the
+            // scheduler bus so the Oboe callback never starves (backing
+            // playback was dropping out while singing).
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             RandomAccessFile(wavFile, "rw").use { raf ->
                 if (active.appendExisting && raf.length() > 44L) {
                     raf.seek(raf.length())
@@ -870,6 +969,7 @@ class AndroidAudioEngine(
                         }
                     }
                 } finally {
+                    runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT) }
                     pitchPipeline.stop()
                     capture.release()
                     releaseCaptureEffects()
@@ -1097,6 +1197,7 @@ class AndroidAudioEngine(
         }
         val file = File(File(projectsRoot, sessionId), relativePath)
         if (!file.isFile) return
+        gainFocus()
         runCatching {
             val player = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
@@ -1195,6 +1296,9 @@ class AndroidAudioEngine(
     }
 
     override fun stopPlayback() {
+        abandonFocus()
+        pausedForFocusLoss = false
+        setPlaybackVolume(1f)
         playbackStopJob?.cancel()
         playbackStopJob = null
         playbackMeterJob?.cancel()

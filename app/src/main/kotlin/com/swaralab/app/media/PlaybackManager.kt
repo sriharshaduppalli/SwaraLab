@@ -52,6 +52,15 @@ class PlaybackManager(context: Context) {
         release()
         currentPath = file.absolutePath
         val exo = ExoPlayer.Builder(app).build()
+        // ExoPlayer handles audio focus itself: notifications no longer pause
+        // playback permanently, and transient losses pause/resume cleanly.
+        exo.setAudioAttributes(
+            androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build(),
+            /* handleAudioFocus = */ true,
+        )
         player = exo
         exo.setMediaItem(MediaItem.fromUri(file.toUri()))
         exo.addListener(

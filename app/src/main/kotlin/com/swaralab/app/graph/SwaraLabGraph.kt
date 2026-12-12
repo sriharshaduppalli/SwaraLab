@@ -74,7 +74,7 @@ class SwaraLabGraph(context: Context) {
     val analytics: Analytics = FileAnalytics(File(filesDir, "swaralab/analytics.log")).also {
         it.log(AnalyticsEvent.APP_OPEN)
     }
-    val audio: AudioEngine = AndroidAudioEngine(projectsDir, ids)
+    val audio: AudioEngine = AndroidAudioEngine(projectsDir, ids, appContext = context.applicationContext)
     val playback = PlaybackManager(context.applicationContext)
     val render: RenderEngine = WavMixRenderEngine(projectsDir)
     val createSession = CreateSession(reducer, sessions)

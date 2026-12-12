@@ -13,13 +13,15 @@ import kotlin.math.min
 
 /** Decode a local backing file to 48 kHz mono I16 for the Oboe live mixer. */
 internal object BackingPcm {
-    fun loadMono48k(file: File, targetRate: Int = 48_000): ShortArray? {
+    data class BedPcm(val pcm: ShortArray, val truncated: Boolean)
+
+    fun loadMono48k(file: File, targetRate: Int = 48_000): BedPcm? {
         if (!file.isFile) return null
         readWavMono(file, targetRate)?.let { return it }
         return decodeCompressed(file, targetRate)
     }
 
-    private fun readWavMono(file: File, targetRate: Int): ShortArray? = runCatching {
+    private fun readWavMono(file: File, targetRate: Int): BedPcm? = runCatching {
         val bytes = file.readBytes()
         if (bytes.size < 44) return null
         if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF") return null
@@ -60,10 +62,12 @@ internal object BackingPcm {
             if (channels > 2) repeat(channels - 2) { buf.short }
             mono[i] = (l + r) * 0.5f
         }
-        cap48k(resample(mono, sampleRate, targetRate), targetRate)
+        val resampled = resample(mono, sampleRate, targetRate)
+        val truncated = resampled.size > targetRate * 360
+        return BedPcm(cap48k(resampled, targetRate), truncated)
     }.getOrNull()
 
-    private fun decodeCompressed(file: File, targetRate: Int): ShortArray? = runCatching {
+    private fun decodeCompressed(file: File, targetRate: Int): BedPcm? = runCatching {
         val extractor = MediaExtractor()
         extractor.setDataSource(file.absolutePath)
         var format: MediaFormat? = null
@@ -138,8 +142,7 @@ internal object BackingPcm {
         codec.release()
         extractor.release()
         val raw = pcm.toByteArray()
-        val mono = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-            val frames = raw.size / (4 * channels)
+        val mono = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {            val frames = raw.size / (4 * channels)
             if (frames <= 0) return null
             val floats = ByteBuffer.wrap(raw, 0, frames * channels * 4).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
             FloatArray(frames) { i ->
@@ -157,7 +160,11 @@ internal object BackingPcm {
                 (l + r) * 0.5f
             }
         }
-        cap48k(resample(mono, sourceRate, targetRate), targetRate)
+        val resampled = resample(mono, sourceRate, targetRate)
+        // The decode loop also exits early when the size cap is hit — that is
+        // a truncated song, and the caller must fall back to MediaPlayer.
+        val truncated = !outputDone || resampled.size > targetRate * 360
+        return BedPcm(cap48k(resampled, targetRate), truncated)
     }.getOrNull()
 
     fun writeWavMono(file: File, samples: ShortArray, sampleRate: Int = 48_000): Boolean = runCatching {
