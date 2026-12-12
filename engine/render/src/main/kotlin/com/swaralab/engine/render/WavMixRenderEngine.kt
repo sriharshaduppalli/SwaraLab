@@ -239,6 +239,15 @@ class WavMixRenderEngine(
             InstrumentalResult.Written(durationMs = durationMs, mostlyMono = made.mostlyMono)
         }
 
+    override suspend fun transcodeToWav48k(source: File, destination: File): Long =
+        withContext(Dispatchers.IO) {
+            val stereo = decodeAudioFileToStereo48k(source, 48_000)
+                ?: return@withContext 0L
+            destination.parentFile?.mkdirs()
+            writePcm16StereoWav(destination, 48_000, stereo.first, stereo.second)
+            ((stereo.first.size * 1000L) / 48_000L).coerceAtLeast(0L)
+        }
+
     private data class StereoMix(
         val left: FloatArray,
         val right: FloatArray,

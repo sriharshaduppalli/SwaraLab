@@ -1,0 +1,88 @@
+package com.swaralab.domain
+
+import com.swaralab.domain.audio.TrendingLoops
+import com.swaralab.domain.audio.TrendingManifestParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+
+class TrendingLoopsTest {
+    @Test
+    fun catalogCoversIndianLanguagesWithUniqueIds() {
+        val ids = TrendingLoops.catalog.map { it.id }
+        assertTrue("catalog should have a wide language spread", ids.size >= 18)
+        assertEquals("song ids must be unique", ids.size, ids.distinct().size)
+        val languages = TrendingLoops.catalog.map { it.language }.toSet()
+        assertTrue("Hindi loop missing", "Hindi" in languages)
+        assertTrue("Telugu loop missing", "Telugu" in languages)
+        assertTrue("Tamil loop missing", "Tamil" in languages)
+        assertTrue("Kannada loop missing", "Kannada" in languages)
+        assertTrue("Malayalam loop missing", "Malayalam" in languages)
+        assertTrue("Bengali loop missing", "Bengali" in languages)
+        assertTrue("Marathi loop missing", "Marathi" in languages)
+        assertTrue("Punjabi loop missing", "Punjabi" in languages)
+        TrendingLoops.catalog.forEach { song ->
+            assertTrue("tempo sane for ${song.id}", song.tempoBpm in 40..180)
+            assertTrue("license badge required for ${song.id}", song.license.isNotBlank())
+            assertTrue(
+                "duration should be a loop-sized take for ${song.id}",
+                TrendingLoops.durationMs(song) in 8_000L..90_000L,
+            )
+        }
+    }
+
+    @Test
+    fun renderedLoopIsValidNonSilentStereoWav() {
+        val dir = Files.createTempDirectory("trending-loops").toFile()
+        try {
+            val song = TrendingLoops.catalog.first()
+            val out = File(dir, "loop.wav")
+            assertTrue("render should succeed", TrendingLoops.render(song, out))
+            val bytes = out.readBytes()
+            assertTrue("wav header present", bytes.size > 44L)
+            val expectedBytes = 44L + TrendingLoops.durationMs(song) * 48L * 4L
+            val tolerance = 0.6 * 48_000 * 4
+            assertTrue(
+                "length should match ${song.tempoBpm} BPM loop, bytes=${bytes.size} expected=$expectedBytes",
+                kotlin.math.abs(bytes.size - expectedBytes) < tolerance,
+            )
+            val pcm = ByteBuffer.wrap(bytes, 44, bytes.size - 44).order(ByteOrder.LITTLE_ENDIAN)
+            var peak = 0
+            var i = 0
+            while (i < bytes.size - 44) {
+                val sample = kotlin.math.abs(pcm.short.toInt())
+                if (sample > peak) peak = sample
+                i += 800 // sample sparsely; still proves the audio is not silence
+            }
+            assertTrue("loop must carry real audio, peak=$peak", peak > 2_000)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun manifestEntriesWithoutAudioUrlsFallBackToSynthCatalog() {
+        val manifest = TrendingManifestParser.parse(
+            """
+            {"version":1,"songs":[
+              {"id":"yaman-night","title":"Yaman Night Loop","language":"Hindustani"},
+              {"id":"pd-hindi-1948","title":"PD Hindi Classic","language":"Hindi","year":1948,
+               "license":"Public Domain (recording published 1948)",
+               "audioUrl":"https://archive.org/download/item/file.mp3",
+               "sourcePage":"https://archive.org/details/item"}
+            ]}
+            """.trimIndent(),
+        )
+        assertEquals(2, manifest.size)
+        val synth = TrendingLoops.byId("yaman-night")
+        assertEquals("Yaman Night Loop", synth?.title)
+        assertTrue(synth?.isRemote == false)
+        val remote = manifest.first { it.id == "pd-hindi-1948" }
+        assertTrue("remote entry should stream", remote.isRemote)
+        assertEquals(1948, remote.year)
+    }
+}

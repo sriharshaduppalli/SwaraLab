@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -770,7 +771,7 @@ private fun ReviewStage(
                     view.boothHaptic()
                     onSave()
                 },
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
             ) {
                 Text(copy.keepAndMix)
             }
@@ -779,7 +780,7 @@ private fun ReviewStage(
                     view.boothHaptic()
                     onShare()
                 },
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
             ) {
                 Text(copy.shareTake)
             }
@@ -919,10 +920,17 @@ fun LyricsCenterView(
     }
     val index = currentIndex.coerceIn(0, lyrics.lastIndex)
     val firstStartMs = lyrics.firstOrNull()?.startMs
-    val entryWaitMs = if (index == 0 && firstStartMs != null && firstStartMs > positionMs) {
-        firstStartMs - positionMs
-    } else {
-        0L
+    val nextLine = lyrics.getOrNull(index + 1)
+    val breakWaitMs = nextLine?.startMs
+        ?.takeIf { it > positionMs }
+        ?.let { it - positionMs }
+        ?: 0L
+    // Countdown before the first line (intro) and after long instrumental
+    // breaks — the two moments karaoke singers miss their entry most.
+    val entryWaitMs = when {
+        index == 0 && firstStartMs != null && firstStartMs > positionMs -> firstStartMs - positionMs
+        breakWaitMs in 3_500L..12_000L -> breakWaitMs
+        else -> 0L
     }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -933,7 +941,7 @@ fun LyricsCenterView(
             }
         },
     ) {
-        if (entryWaitMs in 400L..8_000L) {
+        if (entryWaitMs in 400L..12_000L) {
             val secsLeft = ((entryWaitMs + 999L) / 1_000L).coerceAtLeast(1L)
             Text(
                 text = "Sing in ${secsLeft}s…",
@@ -983,6 +991,17 @@ fun LyricsCenterView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onSeekLine(index + 1) },
+            )
+        }
+        lyrics.getOrNull(index + 2)?.let { line ->
+            Text(
+                line.text,
+                color = SwaraColors.Muted.copy(alpha = 0.45f),
+                fontSize = 16.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSeekLine(index + 2) },
             )
         }
         TextButton(onClick = { showAll = true }) {

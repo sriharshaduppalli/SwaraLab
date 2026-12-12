@@ -1,0 +1,243 @@
+package com.swaralab.app.ui
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.swaralab.domain.learn.GuruProfile
+import com.swaralab.ui.BoothCanvas
+import com.swaralab.ui.PageHero
+import com.swaralab.ui.SwaraColors
+
+/**
+ * Book a class: 1-on-1 singing lessons with independent, verified teachers.
+ * SwaraLab is a connector only — no payments run through the app; the singer
+ * books and pays the teacher directly through the teacher's own channel.
+ */
+@Composable
+fun GuruRoute(
+    onBack: () -> Unit,
+    title: String = "Book a Class",
+    heroBody: String = "Go further with a real teacher. 1-on-1 online classes with experienced singers — booked and paid directly with the teacher. SwaraLab takes no commission.",
+    showBack: Boolean = true,
+    onOpenVoiceGym: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var gurus by remember { mutableStateOf(GuruFeed.cached(context)) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        refreshing = true
+        GuruFeed.refresh(context)
+        gurus = GuruFeed.cached(context)
+        refreshing = false
+    }
+
+    fun book(guru: GuruProfile) {
+        val targets = buildList {
+            guru.bookingUrl?.let { add(it) }
+            guru.whatsappNumber?.let { number ->
+                add(
+                    "https://wa.me/" + number.filter { it.isDigit() } +
+                        "?text=" + Uri.encode("Hi ${guru.name}, I found you on SwaraLab and would like to book a 1-on-1 singing class."),
+                )
+            }
+            guru.contactEmail?.let { email ->
+                add(
+                    "mailto:$email?subject=" +
+                        Uri.encode("SwaraLab class booking — ${guru.name}"),
+                )
+            }
+        }
+        note = null
+        for (target in targets) {
+            val opened = runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.isSuccess
+            if (opened) return
+        }
+        note = "Could not open a booking app on this phone. Contact ${guru.name} from their source page instead."
+    }
+
+    BoothCanvas(intensity = 0.5f, modifier = modifier) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PageHero(
+                title = title,
+                body = heroBody,
+                accent = SwaraColors.Teal,
+            )
+            if (onOpenVoiceGym != null) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = SwaraColors.Card.copy(alpha = 0.9f),
+                    border = BorderStroke(1.dp, SwaraColors.Gold.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Train free first",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SwaraColors.Ink,
+                        )
+                        Text(
+                            "Warm up in the Voice Gym — match the drone, climb the sargam ladder, and lock into the beat. You will get far more out of every class.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SwaraColors.Muted,
+                        )
+                        OutlinedButton(onClick = onOpenVoiceGym, modifier = Modifier.fillMaxWidth()) {
+                            Text("Open the Voice Gym", maxLines = 1)
+                        }
+                    }
+                }
+            }
+            if (refreshing) {
+                Text(
+                    text = "Checking the teacher list…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SwaraColors.Muted,
+                )
+            }
+            note?.let { message ->
+                Text(text = message, style = MaterialTheme.typography.bodyMedium, color = SwaraColors.Clay)
+            }
+            if (gurus.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = SwaraColors.Card.copy(alpha = 0.9f),
+                    border = BorderStroke(1.dp, SwaraColors.Line),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Our first verified teachers are being onboarded",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SwaraColors.Ink,
+                        )
+                        Text(
+                            "Every teacher here is checked by the SwaraLab team before they are listed: experience, teaching languages, and class format. Meanwhile, keep training in the Voice Gym — the fundamentals you build there are exactly what a guru will expect on day one.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SwaraColors.Muted,
+                        )
+                    }
+                }
+            }
+            gurus.forEach { guru ->
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = SwaraColors.Card.copy(alpha = 0.9f),
+                    border = BorderStroke(1.dp, SwaraColors.Teal.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = guru.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SwaraColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (guru.specialty.isNotBlank()) {
+                            Text(
+                                text = guru.specialty,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SwaraColors.Teal,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = buildList {
+                                add("${guru.sessionMinutes} min class")
+                                if (guru.experienceYears > 0) add("${guru.experienceYears} yrs experience")
+                                if (guru.feeText.isNotBlank()) add(guru.feeText)
+                            }.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SwaraColors.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val taught = guru.languagesTaught.take(3).joinToString(" · ")
+                        val spoken = guru.languagesSpoken.take(4).joinToString(", ")
+                        if (taught.isNotBlank()) {
+                            Text(
+                                text = "Teaches: $taught",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SwaraColors.Ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (spoken.isNotBlank()) {
+                            Text(
+                                text = "Speaks: $spoken",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SwaraColors.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (guru.bio.isNotBlank()) {
+                            Text(
+                                text = guru.bio,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SwaraColors.Muted,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { book(guru) },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Book a class", maxLines = 1) }
+                        }
+                        Text(
+                            text = "Payment goes directly to the teacher · SwaraLab takes no commission",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SwaraColors.Muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (showBack) {
+                OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+            }
+        }
+    }
+}

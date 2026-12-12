@@ -1001,6 +1001,7 @@ fun StudioRoute(
                                     Text(
                                         if (isPlayingBacking) "Stop" else "Preview",
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         softWrap = false,
                                     )
                                 }
@@ -1017,6 +1018,7 @@ fun StudioRoute(
                                 Text(
                                     if (state.backing == null) "Track" else "Change",
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     softWrap = false,
                                 )
                             }
@@ -1113,7 +1115,7 @@ fun StudioRoute(
                                 type = ExposedDropdownMenuAnchorType.PrimaryNotEditable,
                                 enabled = true,
                             ),
-                        label = { Text(copy.lyricLanguage, maxLines = 1, softWrap = false) },
+                        label = { Text(copy.lyricLanguage, maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false) },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = languageMenuOpen) },
                     )
                     ExposedDropdownMenu(
@@ -1123,7 +1125,7 @@ fun StudioRoute(
                         LyricLanguage.entries.forEach { language ->
                             DropdownMenuItem(
                                 text = {
-                                    Text(language.menuLabel, maxLines = 1, softWrap = false)
+                                    Text(language.menuLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
                                 },
                                 onClick = {
                                     viewModel.setMusical(lyricLanguage = language.tag)

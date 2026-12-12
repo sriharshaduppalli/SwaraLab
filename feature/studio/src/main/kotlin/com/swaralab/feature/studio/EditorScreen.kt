@@ -30,6 +30,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.swaralab.domain.model.VocalPreset
 import com.swaralab.ui.AppCopy
@@ -310,6 +311,7 @@ internal fun EditorTransportBar(
                             style = MaterialTheme.typography.titleSmall,
                             color = SwaraColors.Teal,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Text(
@@ -322,6 +324,7 @@ internal fun EditorTransportBar(
                         style = MaterialTheme.typography.bodySmall,
                         color = SwaraColors.Muted,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Row(

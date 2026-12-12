@@ -1375,24 +1375,27 @@ class StudioViewModel(
                         }
                         beginLyricFollow()
                         val followsVoice = current.lines.isNotEmpty() && current.lines.none { it.startMs != null }
-                        val bluetooth = if (armed == MonitorDecision.WARN) {
-                            " Bluetooth can make you hear late."
+                        val routeNote = if (armed == MonitorDecision.WARN) {
+                            when (current.route) {
+                                GearRoute.BLUETOOTH -> " Bluetooth can make you hear late."
+                                else -> " The song plays on the speaker, so it may bleed into the take."
+                            }
                         } else {
                             ""
                         }
                         when {
                             punchStartMs > 0L && punchEndMs > punchStartMs ->
-                                "Hear the song for 2 seconds, then sing ${formatDuration(punchStartMs)}–${formatDuration(punchEndMs)}.$bluetooth"
+                                "Hear the song for 2 seconds, then sing ${formatDuration(punchStartMs)}–${formatDuration(punchEndMs)}.$routeNote"
                             punchStartMs > 0L ->
-                                "Hear the song for 2 seconds, then sing from ${formatDuration(punchStartMs)}.$bluetooth"
+                                "Hear the song for 2 seconds, then sing from ${formatDuration(punchStartMs)}.$routeNote"
                             current.countInEnabled && followsVoice ->
-                                "Count-in started. After 4, lyrics will follow the lines you sing.$bluetooth"
+                                "Count-in started. After 4, lyrics will follow the lines you sing.$routeNote"
                             current.countInEnabled ->
-                                "Count-in started. Sing after 4.$bluetooth"
+                                "Count-in started. Sing after 4.$routeNote"
                             followsVoice ->
-                                "Recording. Lyrics will follow each line as you sing.$bluetooth"
+                                "Recording. Lyrics will follow each line as you sing.$routeNote"
                             else ->
-                                "Recording live. Sing into the mic and tap Stop when done.$bluetooth"
+                                "Recording live. Sing into the mic and tap Stop when done.$routeNote"
                         }
                     }
                     is TakeControl.Refused ->
@@ -1810,7 +1813,7 @@ class StudioViewModel(
                 document.musical.keyShiftSemitones,
                 document.musical.playbackRate,
             )
-            audio.arm(
+            val armedDecision = audio.arm(
                 ArmRequest(
                     sessionId = document.id,
                     output = route,
@@ -1825,6 +1828,12 @@ class StudioViewModel(
                     keyShiftSemitones = bed.second,
                 ),
             )
+            if (armedDecision == MonitorDecision.WARN &&
+                route == GearRoute.SPEAKER &&
+                stageNote.isNullOrBlank()
+            ) {
+                stageNote = "The song plays through the speaker, so it can bleed into your take. Headphones keep the recording clean."
+            }
             val lines = document.lyrics.lines
             val voiceTracks = document.tracks.filter { it.role != TrackRole.BACKING }
             val parts = voiceTracks.map { track ->

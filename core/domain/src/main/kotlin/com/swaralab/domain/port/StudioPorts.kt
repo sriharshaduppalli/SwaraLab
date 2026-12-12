@@ -309,4 +309,14 @@ interface RenderEngine {
         wav: java.io.File,
         destination: java.io.File,
     ): Boolean = false
+
+    /**
+     * Converts any decodable audio file (MP3/OGG/M4A/WAV) into a 48 kHz stereo
+     * 16-bit WAV so Trending downloads can become backing tracks. Returns the
+     * duration in ms, or 0 when the source cannot be decoded.
+     */
+    suspend fun transcodeToWav48k(
+        source: java.io.File,
+        destination: java.io.File,
+    ): Long = 0L
 }

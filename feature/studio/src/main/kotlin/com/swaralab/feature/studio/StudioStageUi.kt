@@ -416,6 +416,7 @@ internal fun EqBandRow(
             text = label,
             modifier = Modifier.width(52.dp),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             softWrap = false,
             style = MaterialTheme.typography.bodyMedium,
             color = SwaraColors.Ink,
@@ -444,6 +445,7 @@ internal fun EqBandRow(
             text = hint,
             modifier = Modifier.width(58.dp),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             softWrap = false,
             textAlign = TextAlign.End,
             style = MaterialTheme.typography.bodyMedium,
@@ -819,6 +821,7 @@ internal fun StagePitchChip(audioStateFlow: StateFlow<AudioEngineState>) {
                 style = MaterialTheme.typography.titleLarge,
                 color = SwaraColors.Teal,
                 maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = tuning,

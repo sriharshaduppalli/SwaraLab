@@ -314,6 +314,8 @@ enum class SwaraMark {
     EXPLORE,
     SONGS,
     PROFILE,
+    TRENDING,
+    MENTORS,
 }
 
 @Composable
@@ -517,6 +519,44 @@ fun SwaraMarkIcon(
                     topLeft = Offset(4.dp.toPx(), 12.dp.toPx()),
                     size = androidx.compose.ui.geometry.Size(size.width - 8.dp.toPx(), 16.dp.toPx()),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = StrokeCap.Round),
+                )
+            }
+            SwaraMark.TRENDING -> {
+                // Rising equalizer bars: the trending mark.
+                val baseY = size.height - 5.dp.toPx()
+                val xs = listOf(7.dp.toPx(), 14.dp.toPx(), 21.dp.toPx())
+                val heights = listOf(7.dp.toPx(), 12.dp.toPx(), 17.dp.toPx())
+                xs.forEachIndexed { index, x ->
+                    drawLine(
+                        color = color,
+                        start = Offset(x, baseY),
+                        end = Offset(x, baseY - heights[index]),
+                        strokeWidth = stroke * 1.25f,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+            SwaraMark.MENTORS -> {
+                // Mentor and student side by side.
+                drawCircle(color, radius = 3.4.dp.toPx(), center = Offset(size.width * 0.34f, 8.5.dp.toPx()))
+                drawArc(
+                    color = color,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(size.width * 0.34f - 5.4.dp.toPx(), 13.dp.toPx()),
+                    size = androidx.compose.ui.geometry.Size(10.8.dp.toPx(), 8.dp.toPx()),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = StrokeCap.Round),
+                )
+                drawCircle(color, radius = 2.7.dp.toPx(), center = Offset(size.width * 0.70f, 11.5.dp.toPx()))
+                drawArc(
+                    color = color,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(size.width * 0.70f - 4.2.dp.toPx(), 15.dp.toPx()),
+                    size = androidx.compose.ui.geometry.Size(8.4.dp.toPx(), 6.dp.toPx()),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke * 0.9f, cap = StrokeCap.Round),
                 )
             }
         }

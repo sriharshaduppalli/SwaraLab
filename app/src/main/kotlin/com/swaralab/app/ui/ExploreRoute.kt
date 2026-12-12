@@ -24,6 +24,8 @@ fun ExploreRoute(
     startSession: StartSession,
     onOpen: (String, String) -> Unit,
     onImport: () -> Unit = {},
+    onVoiceGym: () -> Unit = {},
+    onBookClass: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val viewModel: StartViewModel = viewModel(factory = StartViewModel.factory(startSession))
@@ -66,6 +68,20 @@ fun ExploreRoute(
             accent = SwaraColors.Gold,
             accentWash = SwaraColors.GoldWash,
         )
+        CompactChoiceCard(
+            title = "Voice Gym — learn to sing",
+            body = "New to singing? Match the drone to sing in tune, climb the sargam ladder, and lock into the beat with gentle guided exercises.",
+            onClick = onVoiceGym,
+            accent = SwaraColors.Rose,
+            accentWash = SwaraColors.RoseWash,
+        )
+        CompactChoiceCard(
+            title = "Book a class — learn from a guru",
+            body = "1-on-1 online classes with experienced singers. Booked directly with the teacher; SwaraLab takes no commission.",
+            onClick = onBookClass,
+            accent = SwaraColors.Teal,
+            accentWash = SwaraColors.TealWash,
+        )
     }
-    }
+}
 }

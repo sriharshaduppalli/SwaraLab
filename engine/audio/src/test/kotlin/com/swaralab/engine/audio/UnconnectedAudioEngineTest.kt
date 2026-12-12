@@ -20,9 +20,11 @@ class UnconnectedAudioEngineTest {
     }
 
     @Test
-    fun speakerRouteRefusesATake() = runBlocking {
+    fun speakerRouteWarnsButStillWaitsForTheMicrophonePath() = runBlocking {
         val engine = UnconnectedAudioEngine()
-        engine.arm(ArmRequest(sessionId = "session", output = GearRoute.SPEAKER))
-        assertEquals(TakeControl.Refused(MonitorDecision.BLOCK), engine.startTake())
+        val decision = engine.arm(ArmRequest(sessionId = "session", output = GearRoute.SPEAKER))
+        assertEquals(MonitorDecision.WARN, decision)
+        // Speaker never hard-blocks: singers can always play and try a take.
+        assertEquals(TakeControl.TransportUnavailable, engine.startTake())
     }
 }

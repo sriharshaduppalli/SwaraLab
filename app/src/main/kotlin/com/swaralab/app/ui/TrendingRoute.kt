@@ -1,0 +1,351 @@
+package com.swaralab.app.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.swaralab.domain.audio.TrendingLoops
+import com.swaralab.domain.audio.TrendingSong
+import com.swaralab.domain.command.SessionEdit
+import com.swaralab.domain.layout.SessionLayout
+import com.swaralab.domain.model.SessionKind
+import com.swaralab.domain.port.RenderEngine
+import com.swaralab.domain.usecase.ImportBackingTrack
+import com.swaralab.domain.usecase.RenameSession
+import com.swaralab.domain.usecase.StartSession
+import com.swaralab.domain.usecase.UpdateLyrics
+import com.swaralab.ui.BoothCanvas
+import com.swaralab.ui.LocalAppCopy
+import com.swaralab.ui.PageHero
+import com.swaralab.ui.SwaraColors
+import java.io.File
+import java.time.LocalDate
+import java.util.Random
+import kotlinx.coroutines.launch
+
+/**
+ * Trending tab: sing-ready songs across Indian languages. Bundled loops are
+ * SwaraLab originals synthesized on-device; entries fetched from the repo
+ * manifest (`docs/trending.json`) are public-domain or Creative Commons
+ * recordings only. Every row carries its license badge, and Sing pre-clears
+ * rights because nothing from the commercial catalog ever enters this list.
+ */
+@Composable
+fun TrendingRoute(
+    startSession: StartSession,
+    importBackingTrack: ImportBackingTrack,
+    renameSession: RenameSession,
+    updateLyrics: UpdateLyrics,
+    render: RenderEngine,
+    projectsDir: File,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val copy = LocalAppCopy.current
+    var preparingId by remember { mutableStateOf<String?>(null) }
+    var progress by remember { mutableFloatStateOf(-1f) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var languageFilter by remember { mutableStateOf("All") }
+    var feedVersion by remember { mutableStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    // Fetch the open-license manifest from the repo so new songs appear
+    // without an app update; offline, the bundled catalog keeps the tab alive.
+    LaunchedEffect(Unit) {
+        refreshing = true
+        TrendingFeed.refresh(context)
+        feedVersion++
+        refreshing = false
+    }
+
+    val merged = remember(feedVersion) {
+        val synthIds = TrendingLoops.catalog.map { it.id }.toSet()
+        TrendingLoops.catalog +
+            TrendingFeed.cached(context).filter { it.audioUrl != null && it.id !in synthIds }
+    }
+    val languages = remember(feedVersion) {
+        listOf("All") + merged.map { it.language }.distinct().sorted()
+    }
+    val filtered = remember(feedVersion, languageFilter) {
+        if (languageFilter == "All") merged else merged.filter { it.language == languageFilter }
+    }
+    // Three picks rotate weekly so the tab feels alive without a backend.
+    val hot = remember(feedVersion) {
+        val weekSeed = LocalDate.now().dayOfYear / 7
+        Random(weekSeed.toLong()).let { rng -> merged.shuffled(rng).take(3).toSet() }
+    }
+
+    fun sing(song: TrendingSong) {
+        if (preparingId != null) return
+        preparingId = song.id
+        progress = if (song.isRemote) 0.02f else -1f
+        note = null
+        scope.launch {
+            try {
+                val sessionId = startSession(SessionKind.SONG)
+                val sessionFolder = File(projectsDir, sessionId)
+                val relativePath: String
+                val durationMs: Long
+                if (song.isRemote) {
+                    // Stream the open-license recording, then transcode it to
+                    // the 48 kHz WAV the studio backing bed expects.
+                    val raw = File(sessionFolder, SessionLayout.backingFile("trending-${song.id}-src"))
+                    val downloaded = TrendingFeed.download(song.audioUrl!!, raw) { fraction ->
+                        progress = fraction
+                    }
+                    if (!downloaded) error("download failed")
+                    progress = 1f
+                    val wavRelative = SessionLayout.backingFile("trending-${song.id}.wav")
+                    val wav = File(sessionFolder, wavRelative)
+                    durationMs = render.transcodeToWav48k(raw, wav)
+                    raw.delete()
+                    if (durationMs <= 0L) error("transcode failed")
+                    relativePath = wavRelative
+                } else {
+                    relativePath = SessionLayout.backingFile("trending-${song.id}.wav")
+                    val outFile = File(sessionFolder, relativePath)
+                    if (!TrendingLoops.render(song, outFile) || outFile.length() <= 44L) {
+                        error("render failed")
+                    }
+                    durationMs = TrendingLoops.durationMs(song)
+                }
+                val edit = importBackingTrack(
+                    sessionId,
+                    relativePath,
+                    durationMs,
+                    label = song.title,
+                    rightsConfirmed = true,
+                )
+                if (edit !is SessionEdit.Applied) error("import rejected")
+                val lrcUrl = song.lyricsLrcUrl
+                if (lrcUrl != null) {
+                    runCatching {
+                        val lrc = TrendingFeed.downloadText(lrcUrl)
+                        if (lrc.isNotBlank()) updateLyrics(sessionId, lrc)
+                    }
+                }
+                renameSession(sessionId, song.title)
+                onOpen(sessionId)
+            } catch (_: Throwable) {
+                note = "Could not ready that song. Check your internet and tap Sing again."
+            } finally {
+                preparingId = null
+                progress = -1f
+            }
+        }
+    }
+
+    BoothCanvas(intensity = 0.55f, modifier = modifier) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PageHero(
+                title = copy.tabTrending,
+                body = "Sing-ready songs across Indian languages. Every entry here is a SwaraLab original or public domain — no copyright worries, sing and share freely.",
+                accent = SwaraColors.Rose,
+            )
+            if (refreshing) {
+                Text(
+                    text = "Checking for new open-license songs…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SwaraColors.Muted,
+                )
+            }
+            note?.let { message ->
+                Text(text = message, style = MaterialTheme.typography.bodyMedium, color = SwaraColors.Clay)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                languages.forEach { language ->
+                    FilterChip(
+                        selected = languageFilter == language,
+                        onClick = { languageFilter = language },
+                        label = {
+                            Text(
+                                language,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                            )
+                        },
+                    )
+                }
+            }
+            val hotList = filtered.filter { it in hot }
+            if (hotList.isNotEmpty()) {
+                Text(
+                    text = "Hot this week",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = SwaraColors.Ink,
+                )
+                hotList.forEach { song ->
+                    SongCard(
+                        song = song,
+                        busy = preparingId == song.id,
+                        progress = progress,
+                        enabled = preparingId == null,
+                        singLabel = copy.sing,
+                        onSing = { sing(song) },
+                    )
+                }
+                Text(
+                    text = "All trending songs",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = SwaraColors.Ink,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+            val rest = filtered.filter { it !in hot }
+            if (rest.isEmpty() && hotList.isEmpty()) {
+                Text(
+                    text = "No songs in this language yet. Pick another filter.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SwaraColors.Muted,
+                )
+            }
+            rest.forEach { song ->
+                SongCard(
+                    song = song,
+                    busy = preparingId == song.id,
+                    progress = progress,
+                    enabled = preparingId == null,
+                    singLabel = copy.sing,
+                    onSing = { sing(song) },
+                )
+            }
+            Text(
+                text = "Public-domain recordings arrive through the open manifest — new songs appear here automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = SwaraColors.Muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.SongCard(
+    song: TrendingSong,
+    busy: Boolean,
+    progress: Float,
+    enabled: Boolean,
+    singLabel: String,
+    onSing: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = SwaraColors.Card.copy(alpha = 0.9f),
+        border = BorderStroke(1.dp, if (song.isRemote) SwaraColors.Rose.copy(alpha = 0.45f) else SwaraColors.Line),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = song.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SwaraColors.Ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (song.isRemote) {
+                            // Real recordings: year + provenance instead of synth specs.
+                            listOfNotNull(
+                                song.year?.let { "$it" },
+                                "original recording",
+                                song.language,
+                            ).joinToString(" · ")
+                        } else {
+                            buildList {
+                                add("${song.raga} · ${song.tempoBpm} BPM · ${song.keyName}")
+                                add(song.language)
+                            }.joinToString(" · ")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SwaraColors.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = song.license,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (song.isRemote) SwaraColors.Rose else SwaraColors.Teal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Button(
+                    onClick = onSing,
+                    enabled = enabled,
+                    modifier = Modifier.width(104.dp).height(44.dp),
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = SwaraColors.Ink,
+                        )
+                    } else {
+                        Text(singLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            if (busy && progress >= 0f) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = SwaraColors.Rose,
+                    trackColor = SwaraColors.Line,
+                )
+            }
+        }
+    }
+}

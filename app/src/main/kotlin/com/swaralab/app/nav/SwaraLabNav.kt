@@ -50,13 +50,19 @@ import androidx.navigation.navArgument
 import com.swaralab.app.TakeRecordingService
 import com.swaralab.app.graph.SwaraLabGraph
 import com.swaralab.app.ui.ExploreRoute
+import com.swaralab.app.ui.GuruRoute
 import com.swaralab.app.ui.HomeRoute
 import com.swaralab.app.ui.ImportRoute
 import com.swaralab.app.ui.ListenRoute
 import com.swaralab.app.ui.OnboardingRoute
+import com.swaralab.app.ui.TrendingRoute
+import com.swaralab.app.ui.VoiceGymRoute
 import com.swaralab.app.ui.importStudioRoute
 import androidx.compose.ui.platform.LocalContext
 import com.swaralab.domain.port.AnalyticsEvent
+import com.swaralab.domain.usecase.ImportBackingTrack
+import com.swaralab.domain.usecase.RenameSession
+import java.io.File
 import com.swaralab.feature.account.AccountRoute
 import com.swaralab.feature.account.StorageRoute
 import com.swaralab.feature.library.LibraryRoute
@@ -87,6 +93,8 @@ sealed class Screen(val route: String) {
         fun create(id: String) = "listen/$id"
     }
     data object Storage : Screen("storage")
+    data object Gym : Screen("gym")
+    data object Guru : Screen("guru")
 }
 
 object Routes {
@@ -99,6 +107,8 @@ object Routes {
     const val PUBLISH = "publish/{sessionId}"
     const val LISTEN = "listen/{sessionId}"
     const val STORAGE = "storage"
+    const val GYM = "gym"
+    const val GURU = "guru"
 
     fun studio(id: String, sing: String = "") = Screen.Studio.create(id, sing)
     fun publish(id: String) = Screen.Mix.create(id)
@@ -112,7 +122,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
     val showTabs = route == Routes.HOME
-    val tabPager = rememberPagerState(pageCount = { 4 })
+    val tabPager = rememberPagerState(pageCount = { 6 })
     val tabScope = rememberCoroutineScope()
     fun openTab(index: Int) {
         if (route != Routes.HOME) {
@@ -139,8 +149,10 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
             showOnboarding -> "onboarding"
             route == Routes.HOME -> when (tabPager.settledPage) {
                 1 -> "start"
-                2 -> "songs"
-                3 -> "singer"
+                2 -> "trending"
+                3 -> "mentors"
+                4 -> "songs"
+                5 -> "singer"
                 else -> "home"
             }
             route == Screen.Import.route -> "import"
@@ -148,6 +160,8 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
             route?.startsWith("listen/") == true || route == Routes.LISTEN -> "listen"
             route?.startsWith("publish/") == true || route == Routes.PUBLISH -> "mix"
             route == Routes.STORAGE || route == Screen.Storage.route -> "storage"
+            route == Routes.GYM || route == Screen.Gym.route -> "gym"
+            route == Routes.GURU || route == Screen.Guru.route -> "guru"
             else -> route ?: "unknown"
         }
         graph.analytics.log(AnalyticsEvent.SCREEN_VIEW, mapOf("screen_name" to screen))
@@ -222,11 +236,39 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                     NavigationBarItem(
                         selected = tabPager.currentPage == 2,
                         onClick = { openTab(2) },
+                        modifier = Modifier.semantics { contentDescription = copy.tabTrending },
+                        icon = {
+                            SwaraMarkIcon(
+                                SwaraMark.TRENDING,
+                                tabPager.currentPage == 2,
+                                selectedColor = SwaraColors.Teal,
+                            )
+                        },
+                        label = { Text(copy.tabTrending) },
+                        colors = tabNav,
+                    )
+                    NavigationBarItem(
+                        selected = tabPager.currentPage == 3,
+                        onClick = { openTab(3) },
+                        modifier = Modifier.semantics { contentDescription = copy.tabMentors },
+                        icon = {
+                            SwaraMarkIcon(
+                                SwaraMark.MENTORS,
+                                tabPager.currentPage == 3,
+                                selectedColor = SwaraColors.Teal,
+                            )
+                        },
+                        label = { Text(copy.tabMentors) },
+                        colors = tabNav,
+                    )
+                    NavigationBarItem(
+                        selected = tabPager.currentPage == 4,
+                        onClick = { openTab(4) },
                         modifier = Modifier.semantics { contentDescription = copy.tabLibrary },
                         icon = {
                             SwaraMarkIcon(
                                 SwaraMark.SONGS,
-                                tabPager.currentPage == 2,
+                                tabPager.currentPage == 4,
                                 selectedColor = SwaraColors.Teal,
                             )
                         },
@@ -234,13 +276,13 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                         colors = tabNav,
                     )
                     NavigationBarItem(
-                        selected = tabPager.currentPage == 3,
-                        onClick = { openTab(3) },
+                        selected = tabPager.currentPage == 5,
+                        onClick = { openTab(5) },
                         modifier = Modifier.semantics { contentDescription = copy.tabYou },
                         icon = {
                             SwaraMarkIcon(
                                 SwaraMark.PROFILE,
-                                tabPager.currentPage == 3,
+                                tabPager.currentPage == 5,
                                 selectedColor = SwaraColors.Teal,
                             )
                         },
@@ -268,14 +310,32 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             startSession = graph.startSession,
                             onOpen = { id, sing -> nav.navigate(Routes.studio(id, sing)) },
                             onImport = { nav.navigate(Screen.Import.route) },
+                            onVoiceGym = { nav.navigate(Screen.Gym.route) },
+                            onBookClass = { nav.navigate(Screen.Guru.route) },
                         )
-                        2 -> LibraryRoute(
+                        2 -> TrendingRoute(
+                            startSession = graph.startSession,
+                            importBackingTrack = graph.importBackingTrack,
+                            renameSession = graph.renameSession,
+                            updateLyrics = graph.updateLyrics,
+                            render = graph.render,
+                            projectsDir = graph.projectsDir,
+                            onOpen = { id -> nav.navigate(Routes.studio(id)) },
+                        )
+                        3 -> GuruRoute(
+                            onBack = {},
+                            title = "Mentors",
+                            heroBody = "Experienced singers who can hear what no app can. Book a 1-on-1 class, or train free in the Voice Gym first. Payment goes directly to the teacher — SwaraLab takes no commission.",
+                            showBack = false,
+                            onOpenVoiceGym = { nav.navigate(Screen.Gym.route) },
+                        )
+                        4 -> LibraryRoute(
                             listSessions = graph.listSessions,
                             deleteSession = graph.deleteSession,
                             onOpen = { id -> nav.navigate(Routes.studio(id)) },
                             onListen = { id -> nav.navigate(Routes.listen(id)) },
                         )
-                        3 -> AccountRoute(
+                        5 -> AccountRoute(
                             registerAccount = graph.registerAccount,
                             signIn = graph.signIn,
                             signOut = graph.signOut,
@@ -334,6 +394,27 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                     onBack = { nav.popBackStack() },
                     analytics = graph.analytics,
                 )
+            }
+            composable(
+                route = Screen.Gym.route,
+                enterTransition = { slideInHorizontally { it } + fadeIn() },
+                exitTransition = { fadeOut() },
+                popEnterTransition = { fadeIn() },
+                popExitTransition = { slideOutHorizontally { it } },
+            ) {
+                VoiceGymRoute(
+                    onBack = { nav.popBackStack() },
+                    onBookClass = { nav.navigate(Screen.Guru.route) },
+                )
+            }
+            composable(
+                route = Screen.Guru.route,
+                enterTransition = { slideInHorizontally { it } + fadeIn() },
+                exitTransition = { fadeOut() },
+                popEnterTransition = { fadeIn() },
+                popExitTransition = { slideOutHorizontally { it } },
+            ) {
+                GuruRoute(onBack = { nav.popBackStack() })
             }
             composable(
                 route = Routes.STUDIO,

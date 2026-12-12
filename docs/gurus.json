@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "gurus": [
+    {
+      "id": "example-guru-template",
+      "name": "Example Teacher (paused)",
+      "title": "Carnatic vocal coach",
+      "specialty": "Carnatic · Varnam to Kriti · beginner friendly",
+      "languagesTaught": ["Carnatic"],
+      "languagesSpoken": ["Tamil", "English"],
+      "experienceYears": 12,
+      "sessionMinutes": 45,
+      "feeText": "₹900 / 45 min",
+      "bio": "Template entry — kept disabled until replaced with a verified teacher.",
+      "bookingUrl": "https://calendly.com/replace-with-real-link",
+      "whatsappNumber": null,
+      "contactEmail": null,
+      "enabled": false
+    }
+  ]
+}

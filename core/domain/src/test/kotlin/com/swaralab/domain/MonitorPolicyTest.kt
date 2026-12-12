@@ -16,8 +16,11 @@ class MonitorPolicyTest {
         assertEquals(MonitorDecision.ALLOW, MonitorPolicy.evaluate(GearRoute.WIRED, MonitorPurpose.RECORD))
         assertEquals(MonitorDecision.ALLOW, MonitorPolicy.evaluate(GearRoute.USB, MonitorPurpose.RECORD))
         assertEquals(MonitorDecision.WARN, MonitorPolicy.evaluate(GearRoute.BLUETOOTH, MonitorPurpose.RECORD))
-        assertEquals(MonitorDecision.BLOCK, MonitorPolicy.evaluate(GearRoute.SPEAKER, MonitorPurpose.RECORD))
-        assertEquals(MonitorDecision.BLOCK, MonitorPolicy.evaluate(GearRoute.UNKNOWN, MonitorPurpose.RECORD))
+        // Speaker and unknown routes warn but never lock the stage: users must
+        // always be able to play their song and sing.
+        assertEquals(MonitorDecision.WARN, MonitorPolicy.evaluate(GearRoute.SPEAKER, MonitorPurpose.RECORD))
+        assertEquals(MonitorDecision.WARN, MonitorPolicy.evaluate(GearRoute.BUILTIN_MIC, MonitorPurpose.RECORD))
+        assertEquals(MonitorDecision.WARN, MonitorPolicy.evaluate(GearRoute.UNKNOWN, MonitorPurpose.RECORD))
         assertEquals(MonitorDecision.ALLOW, MonitorPolicy.evaluate(GearRoute.SPEAKER, MonitorPurpose.REVIEW))
     }
 

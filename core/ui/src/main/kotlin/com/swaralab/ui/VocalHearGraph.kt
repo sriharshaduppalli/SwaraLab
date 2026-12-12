@@ -246,6 +246,7 @@ private fun ToneBar(
             text = label,
             modifier = Modifier.width(52.dp),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyMedium,
             color = SwaraColors.Ink,
         )
@@ -272,6 +273,7 @@ private fun ToneBar(
             text = hint,
             modifier = Modifier.width(58.dp),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.End,
             style = MaterialTheme.typography.bodyMedium,
             color = color,
