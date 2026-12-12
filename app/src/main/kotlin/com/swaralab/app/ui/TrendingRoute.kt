@@ -82,29 +82,44 @@ fun TrendingRoute(
     var feedVersion by remember { mutableStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
     var previewId by remember { mutableStateOf<String?>(null) }
-    val previewPlayer = remember { LoopPlayer() }
+    val preview = remember { android.media.MediaPlayer() }
     val scope = rememberCoroutineScope()
 
     androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { previewPlayer.stop() }
+        onDispose { runCatching { preview.release() } }
+    }
+
+    fun stopPreview() {
+        runCatching { preview.stop() }
+        runCatching { preview.reset() }
+        previewId = null
     }
 
     fun togglePreview(song: TrendingSong) {
         if (preparingId != null) return
         if (previewId == song.id) {
-            previewPlayer.stop()
-            previewId = null
+            stopPreview()
             return
         }
-        previewPlayer.stop()
+        stopPreview()
+        // Render a fade-free variant so the loop seam has no volume dip; the
+        // downbeat accent at the loop start masks the join.
         val cache = File(context.cacheDir, "trending-preview-${song.id}.wav")
         if (!cache.isFile || cache.length() <= 44L) {
-            if (!TrendingLoops.render(song, cache)) {
+            if (!TrendingLoops.render(song, cache, fadeEdges = false)) {
                 note = "Preview could not be created on this device."
                 return
             }
         }
-        if (previewPlayer.playFile(cache)) {
+        val started = runCatching {
+            preview.reset()
+            preview.setDataSource(cache.absolutePath)
+            preview.isLooping = true
+            preview.prepare()
+            preview.start()
+            true
+        }.getOrDefault(false)
+        if (started) {
             previewId = song.id
         } else {
             note = "Preview could not play on this device."
@@ -140,8 +155,7 @@ fun TrendingRoute(
     fun sing(song: TrendingSong, instrumental: Boolean = false) {
         if (preparingId != null) return
         preparingId = song.id
-        previewPlayer.stop()
-        previewId = null
+        stopPreview()
         progress = if (song.isRemote) 0.02f else -1f
         note = null
         scope.launch {

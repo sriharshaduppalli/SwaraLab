@@ -65,6 +65,40 @@ class TrendingLoopsTest {
     }
 
     @Test
+    fun previewVariantSkipsTheEdgeFadesForSeamlessLooping() {
+        val dir = Files.createTempDirectory("trending-preview").toFile()
+        try {
+            val song = TrendingLoops.catalog.first()
+            val faded = File(dir, "faded.wav")
+            val sharp = File(dir, "preview.wav")
+            assertTrue(TrendingLoops.render(song, faded, fadeEdges = true))
+            assertTrue(TrendingLoops.render(song, sharp, fadeEdges = false))
+            assertEquals("both variants are the same length", faded.length(), sharp.length())
+            val fadedOpen = rmsOfFirstQuarterSecond(faded)
+            val sharpOpen = rmsOfFirstQuarterSecond(sharp)
+            assertTrue(
+                "unfaded opening should be materially louder, faded=$fadedOpen sharp=$sharpOpen",
+                sharpOpen > fadedOpen * 1.6f,
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun rmsOfFirstQuarterSecond(file: File): Double {
+        val bytes = file.readBytes()
+        val pcm = ByteBuffer.wrap(bytes, 44, bytes.size - 44).order(ByteOrder.LITTLE_ENDIAN)
+        val frames = minOf(12_000, (bytes.size - 44) / 4)
+        var sum = 0.0
+        for (i in 0 until frames) {
+            val l = pcm.short.toDouble() / 32768.0
+            val r = pcm.short.toDouble() / 32768.0
+            sum += l * l + r * r
+        }
+        return kotlin.math.sqrt(sum / (frames * 2))
+    }
+
+    @Test
     fun manifestEntriesWithoutAudioUrlsFallBackToSynthCatalog() {
         val manifest = TrendingManifestParser.parse(
             """

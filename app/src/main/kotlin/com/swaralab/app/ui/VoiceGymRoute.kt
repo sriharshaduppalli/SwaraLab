@@ -190,7 +190,9 @@ class LoopPlayer {
         val buf = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until frames) {
             val t = i.toDouble() / rate
-            val v = volume * sin(2.0 * PI * freqHz * cycles / frames * i) *
+            // Correct phase: freqHz cycles per `rate` samples. The buffer spans
+            // exactly `cycles` full cycles, so the static loop is seamless.
+            val v = volume * sin(2.0 * PI * freqHz * i / rate) *
                 (0.94 + 0.06 * sin(2.0 * PI * 0.5 * t))
             buf.putShort((v.coerceIn(-1.0, 1.0) * 32767).toInt().toShort())
         }
@@ -249,40 +251,6 @@ class LoopPlayer {
             runCatching { t.release() }
         }
         track = null
-    }
-
-    /** Loops a rendered 48 kHz stereo WAV file (used for Trending previews). */
-    fun playFile(wavFile: java.io.File): Boolean {
-        stop()
-        return runCatching {
-            val bytes = wavFile.readBytes()
-            if (bytes.size <= 44) return@runCatching false
-            val pcm = bytes.copyOfRange(44, bytes.size)
-            val frames = pcm.size / 4 // stereo 16-bit
-            if (frames <= 0) return@runCatching false
-            val newTrack = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(48_000)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                        .build(),
-                )
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(pcm.size)
-                .build()
-            newTrack.write(pcm, 0, pcm.size)
-            newTrack.setLoopPoints(0, frames, -1)
-            newTrack.play()
-            track = newTrack
-            true
-        }.getOrDefault(false)
     }
 }
 

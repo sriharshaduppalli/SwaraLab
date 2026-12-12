@@ -84,8 +84,10 @@ object TrendingLoops {
 
     fun durationMs(song: TrendingSong): Long = (BARS * 4 * 60_000L) / song.tempoBpm.coerceAtLeast(30)
 
-    /** Renders the backing loop as a 48 kHz stereo 16-bit WAV at [outFile]. */
-    fun render(song: TrendingSong, outFile: File): Boolean = runCatching {
+    /** Renders the backing loop as a 48 kHz stereo 16-bit WAV at [outFile].
+     *  [fadeEdges] applies the gentle start/end fades the studio expects; the
+     *  Trending preview passes false so the seamless loop has no volume dip. */
+    fun render(song: TrendingSong, outFile: File, fadeEdges: Boolean = true): Boolean = runCatching {
         val rate = 48_000
         val beatSec = 60.0 / song.tempoBpm.coerceIn(40, 180)
         val total = (BARS * 4 * beatSec * rate).toInt().coerceAtLeast(rate)
@@ -161,9 +163,11 @@ object TrendingLoops {
         val fadeSamples = (0.30 * rate).toInt()
         for (i in 0 until total) {
             var g = gain
-            if (i < fadeSamples) g *= i.toFloat() / fadeSamples
-            val tail = total - 1 - i
-            if (tail < fadeSamples) g *= tail.toFloat() / fadeSamples
+            if (fadeEdges) {
+                if (i < fadeSamples) g *= i.toFloat() / fadeSamples
+                val tail = total - 1 - i
+                if (tail < fadeSamples) g *= tail.toFloat() / fadeSamples
+            }
             left[i] = (left[i] * g).coerceIn(-1f, 1f)
             right[i] = (right[i] * g).coerceIn(-1f, 1f)
         }
