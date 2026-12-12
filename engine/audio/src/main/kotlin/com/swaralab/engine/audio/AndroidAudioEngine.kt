@@ -631,21 +631,26 @@ class AndroidAudioEngine(
     }
 
     private fun beginCapture(
-        capture: MicCapture,
+        initialCapture: MicCapture,
         active: ActiveRecording,
         request: ArmRequest?,
         preloadedBed: ShortArray? = null,
     ) {
+        var capture = initialCapture
         val backingRelative = request?.backingRelativePath
         val backingFile = backingRelative?.let { File(File(projectsRoot, active.sessionId), it) }
         val liveMix = capture.liveMix
         var backingInOboe = false
-        if (liveMix) {
-            val bed = preloadedBed ?: if (backingFile?.isFile == true) {
+        val bed = if (liveMix) {
+            preloadedBed ?: if (backingFile?.isFile == true) {
                 loadBackingBed(request, active.sessionId, active.sampleRate)
             } else {
                 null
             }
+        } else {
+            null
+        }
+        if (liveMix) {
             if (bed != null) {
                 val punch = request?.punchStartMs ?: 0L
                 val preRoll = if (punch > 0L) (request?.preRollMs ?: 0L).coerceAtLeast(0L) else 0L
@@ -811,11 +816,31 @@ class AndroidAudioEngine(
                     }
                     while (isActive) {
                         val read = capture.read(shorts, shorts.size)
-                        if (read <= 0 && capture.liveMix && !OboeMic.isRunning() && !restartedOnce) {
+                        if (read <= 0 && capture.liveMix && !OboeMic.isRunning()) {
                             emptyReads += 1
                             if (emptyReads > 12) {
-                                restartedOnce = true
-                                emitError(AudioEngineError.StreamFailed(-1))
+                                emptyReads = 0
+                                if (!restartedOnce) {
+                                    restartedOnce = true
+                                    emitError(AudioEngineError.StreamFailed(-1))
+                                }
+                                // Real recovery: reopen the capture streams and
+                                // restore the backing bed at the current playhead
+                                // so the music continues instead of dying with
+                                // the stream. A dead Oboe output used to leave
+                                // the rest of the take silent.
+                                runCatching {
+                                    capture.release()
+                                    openCapture(sampleRate, request)?.let { reopened ->
+                                        if (reopened.liveMix) {
+                                            capture = reopened
+                                            val head = OboeMic.playHeadFrames().coerceAtLeast(0)
+                                            bed?.let { OboeMic.setBacking(it, request?.loopBacking == true, head) }
+                                        } else {
+                                            reopened.release()
+                                        }
+                                    }
+                                }
                             }
                         } else if (read > 0) {
                             emptyReads = 0
