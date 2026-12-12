@@ -109,7 +109,6 @@ enum class AccountMode {
 enum class YouPageTab {
     TAKES,
     DUETS,
-    KINDS,
     STUDIO,
 }
 
@@ -421,7 +420,7 @@ fun AccountRoute(
     val signedIn = form.signedIn
     val copy = LocalAppCopy.current
     var page by remember { mutableStateOf(YouPageTab.TAKES) }
-    var setFilter by remember { mutableStateOf(SessionKind.SONG) }
+    var setFilter by remember { mutableStateOf<SessionKind?>(SessionKind.SONG) }
     var showActivity by remember { mutableStateOf(false) }
     var showEdit by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -527,6 +526,7 @@ fun AccountRoute(
             takes = booth.takes,
             kept = booth.kept,
             unread = booth.unread,
+            gymStreak = gymProgressProvider?.invoke()?.streakDays ?: 0,
             onEdit = { showEdit = true },
             onActivity = { showActivity = true },
         )
@@ -554,7 +554,6 @@ fun AccountRoute(
                             when (tab) {
                                 YouPageTab.TAKES -> copy.takes
                                 YouPageTab.DUETS -> copy.duets
-                                YouPageTab.KINDS -> copy.kinds
                                 YouPageTab.STUDIO -> copy.studio
                             },
                         )
@@ -564,6 +563,31 @@ fun AccountRoute(
         }
         when (page) {
             YouPageTab.TAKES -> {
+                // Kind filters live here now — the separate KINDS page was a
+                // redundant second session list.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = setFilter == null,
+                        onClick = { setFilter = null },
+                        label = { Text("All") },
+                    )
+                    SessionKind.entries.forEach { kind ->
+                        FilterChip(
+                            selected = setFilter == kind,
+                            onClick = { setFilter = kind },
+                            label = {
+                                Text(
+                                    when (kind) {
+                                        SessionKind.SONG -> copy.songs
+                                        SessionKind.VIDEO -> copy.videoTitle
+                                        SessionKind.PRACTICE -> copy.warmupTitle
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+                val setRows = booth.sessions.filter { setFilter == null || it.kind == setFilter }
                 if (booth.sessions.isEmpty()) {
                     EmptyState(
                         title = copy.emptySongs,
@@ -571,8 +595,15 @@ fun AccountRoute(
                         mark = StatusMark.MIC,
                         fillMax = false,
                     )
+                } else if (setRows.isEmpty()) {
+                    EmptyState(
+                        title = copy.noSearchResults,
+                        message = "Nothing in this kind yet.",
+                        mark = StatusMark.SEARCH,
+                        fillMax = false,
+                    )
                 } else {
-                    booth.sessions.take(12).forEach { row ->
+                    setRows.take(12).forEach { row ->
                         SessionCard(row, onOpen, onListen, onShare = {
                             LocalTakeShare.open(
                                 context,
@@ -600,44 +631,6 @@ fun AccountRoute(
                     }
                 }
                 inviteStatus?.let { Text(it, color = SwaraColors.Teal) }
-            }
-            YouPageTab.KINDS -> {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SessionKind.entries.forEach { kind ->
-                        FilterChip(
-                            selected = setFilter == kind,
-                            onClick = { setFilter = kind },
-                            label = {
-                                Text(
-                                    when (kind) {
-                                        SessionKind.SONG -> copy.songs
-                                        SessionKind.VIDEO -> copy.videoTitle
-                                        SessionKind.PRACTICE -> copy.warmupTitle
-                                    },
-                                )
-                            },
-                        )
-                    }
-                }
-                val setRows = booth.sessions.filter { it.kind == setFilter }
-                if (setRows.isEmpty()) {
-                    EmptyState(
-                        title = copy.noSearchResults,
-                        message = "Nothing in this kind yet.",
-                        mark = StatusMark.SEARCH,
-                        fillMax = false,
-                    )
-                } else {
-                    setRows.forEach { row ->
-                        SessionCard(row, onOpen, onListen, onShare = {
-                            LocalTakeShare.open(
-                                context,
-                                LocalTakeShare.latestTakeFile(File(projectsDir, row.id)),
-                                row.title,
-                            )
-                        })
-                    }
-                }
             }
             YouPageTab.STUDIO -> {
         Text(
@@ -874,6 +867,7 @@ private fun SingerHeader(
     takes: Int,
     kept: Int,
     unread: Int,
+    gymStreak: Int = 0,
     onEdit: () -> Unit,
     onActivity: () -> Unit,
 ) {
@@ -905,7 +899,7 @@ private fun SingerHeader(
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("$songs", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = SwaraColors.Ink)
                 Text(copy.songs, style = MaterialTheme.typography.bodySmall, color = SwaraColors.Muted)
@@ -917,6 +911,17 @@ private fun SingerHeader(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("$kept", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = SwaraColors.Ink)
                 Text(copy.keptTakes, style = MaterialTheme.typography.bodySmall, color = SwaraColors.Muted)
+            }
+            if (gymStreak > 0) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "🔥$gymStreak",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = SwaraColors.Gold,
+                    )
+                    Text("Gym streak", style = MaterialTheme.typography.bodySmall, color = SwaraColors.Muted)
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
