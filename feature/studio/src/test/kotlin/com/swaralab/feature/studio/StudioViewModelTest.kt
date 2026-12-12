@@ -184,6 +184,90 @@ class StudioViewModelTest {
         )
     }
 
+    private fun createViewModelWithRoute(route: GearRoute): StudioViewModel {
+        return StudioViewModel(
+            sessionId = session.id,
+            projectsDir = projectsDir,
+            loadSession = LoadSession(repo),
+            renameSession = RenameSession(reducer, repo),
+            updateGear = UpdateGear(reducer, repo),
+            updateVocalPreset = UpdateVocalPreset(reducer, repo),
+            updateLyrics = UpdateLyrics(reducer, repo, UuidIdGenerator()),
+            addVoicePart = AddVoicePart(reducer, repo),
+            commitRecordedTake = CommitRecordedTake(reducer, repo),
+            deleteRecordedClip = DeleteRecordedClip(reducer, repo),
+            importBackingTrack = ImportBackingTrack(reducer, repo),
+            updatePublish = UpdatePublishSettings(reducer, repo),
+            updateMusical = UpdateMusicalSettings(reducer, repo),
+            updateVocalSyncOffset = UpdateVocalSyncOffset(reducer, repo),
+            trimRecordedClip = TrimRecordedClip(reducer, repo),
+            splitRecordedClip = SplitRecordedClip(reducer, repo),
+            updateRecordedClip = UpdateRecordedClip(reducer, repo),
+            updateTrackChain = UpdateTrackChain(reducer, repo),
+            updateTrackMix = UpdateTrackMix(reducer, repo),
+            preferRecordedClip = PreferRecordedClip(reducer, repo),
+            updatePractice = UpdatePracticeStats(reducer, repo),
+            restoreSession = RestoreSession(repo),
+            audio = audio,
+            render = render,
+            detectRoute = { route },
+        )
+    }
+
+    @Test
+    fun connectedWirelessHeadphonesAreDetectedInsteadOfSpeakerBlock() {
+        runBlocking {
+            val vm = createViewModelWithRoute(GearRoute.BLUETOOTH)
+            val detected = awaitUi(vm) { it != null }!!
+            assertEquals("Bluetooth headphones should be detected, not assumed speaker", GearRoute.BLUETOOTH, detected.route)
+
+            vm.recheckAudioRoute()
+            val afterRecheck = awaitUi(vm) { it?.route == GearRoute.BLUETOOTH }!!
+            assertEquals(GearRoute.BLUETOOTH, afterRecheck.route)
+            projectsDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recheckAudioRouteFollowsUnpluggedHeadphonesLive() {
+        runBlocking {
+            var connected = GearRoute.WIRED
+            val vm = StudioViewModel(
+                sessionId = session.id,
+                projectsDir = projectsDir,
+                loadSession = LoadSession(repo),
+                renameSession = RenameSession(reducer, repo),
+                updateGear = UpdateGear(reducer, repo),
+                updateVocalPreset = UpdateVocalPreset(reducer, repo),
+                updateLyrics = UpdateLyrics(reducer, repo, UuidIdGenerator()),
+                addVoicePart = AddVoicePart(reducer, repo),
+                commitRecordedTake = CommitRecordedTake(reducer, repo),
+                deleteRecordedClip = DeleteRecordedClip(reducer, repo),
+                importBackingTrack = ImportBackingTrack(reducer, repo),
+                updatePublish = UpdatePublishSettings(reducer, repo),
+                updateMusical = UpdateMusicalSettings(reducer, repo),
+                updateVocalSyncOffset = UpdateVocalSyncOffset(reducer, repo),
+                trimRecordedClip = TrimRecordedClip(reducer, repo),
+                splitRecordedClip = SplitRecordedClip(reducer, repo),
+                updateRecordedClip = UpdateRecordedClip(reducer, repo),
+                updateTrackChain = UpdateTrackChain(reducer, repo),
+                updateTrackMix = UpdateTrackMix(reducer, repo),
+                preferRecordedClip = PreferRecordedClip(reducer, repo),
+                updatePractice = UpdatePracticeStats(reducer, repo),
+                restoreSession = RestoreSession(repo),
+                audio = audio,
+                render = render,
+                detectRoute = { connected },
+            )
+            awaitUi(vm) { it != null }
+            connected = GearRoute.SPEAKER
+            vm.recheckAudioRoute()
+            val unplugged = awaitUi(vm) { it?.route == GearRoute.SPEAKER }!!
+            assertEquals(GearRoute.SPEAKER, unplugged.route)
+            projectsDir.deleteRecursively()
+        }
+    }
+
     private suspend fun awaitUi(vm: StudioViewModel, predicate: (StudioUi?) -> Boolean): StudioUi? {
         return withTimeout(3_000L) {
             while (!predicate(vm.ui.value)) {

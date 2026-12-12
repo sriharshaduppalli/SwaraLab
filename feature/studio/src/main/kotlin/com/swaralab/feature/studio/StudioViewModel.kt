@@ -324,6 +324,7 @@ class StudioViewModel(
     @Suppress("unused")
     private val takeConversion: TakeConversion? = null,
     private val analytics: Analytics = NoOpAnalytics,
+    private val detectRoute: (() -> GearRoute?)? = null,
 ) : ViewModel() {
     private val uiState = MutableStateFlow<StudioUi?>(null)
     val ui: StateFlow<StudioUi?> = uiState.asStateFlow()
@@ -833,6 +834,19 @@ class StudioViewModel(
             stageNote = null
             refresh()
         }
+    }
+
+    /**
+     * Re-reads the audio hardware and re-arms with the detected route.
+     * Called when headphones are plugged/unplugged and when Retry is tapped,
+     * so connecting wireless headphones immediately clears the speaker block.
+     */
+    fun recheckAudioRoute() {
+        val detected = runCatching { detectRoute?.invoke() }.getOrNull() ?: return
+        if (audio.state.value.status.isLive()) return
+        if (detected == uiState.value?.route) return
+        stageNote = null
+        selectRoute(detected)
     }
 
     fun setMusical(
@@ -1759,9 +1773,21 @@ class StudioViewModel(
                 sessionAutoSave?.rememberOpened(sessionId, playhead)
                 if (playhead > 0L) audio.seekTake(playhead)
             }
-            val route = document.gear.output.takeUnless { it == GearRoute.UNKNOWN } ?: GearRoute.SPEAKER
-            if (document.gear.output == GearRoute.UNKNOWN) {
-                updateGear(sessionId, GearRoute.SPEAKER)
+            val storedRoute = document.gear.output
+            // Follow the headphones actually connected: Bluetooth, wired, or USB.
+            // Only re-detect while idle so a live take is never re-armed mid-song.
+            val liveNow = audio.state.value.status.isLive()
+            val detected = if (!liveNow) {
+                runCatching { detectRoute?.invoke() }.getOrNull()
+            } else {
+                null
+            }
+            val route = when {
+                storedRoute != GearRoute.UNKNOWN -> detected ?: storedRoute
+                else -> detected ?: GearRoute.SPEAKER
+            }
+            if (document.gear.output != route) {
+                updateGear(sessionId, route)
             }
             val backingTrack = document.tracks.firstOrNull { it.role == TrackRole.BACKING }
             val backingClip = backingTrack?.clips?.lastOrNull()
@@ -1913,6 +1939,7 @@ class StudioViewModel(
             takeCatalog: TakeCatalog? = null,
             takeConversion: TakeConversion? = null,
             analytics: Analytics = NoOpAnalytics,
+            detectRoute: (() -> GearRoute?)? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 StudioViewModel(
@@ -1946,6 +1973,7 @@ class StudioViewModel(
                     takeCatalog = takeCatalog,
                     takeConversion = takeConversion,
                     analytics = analytics,
+                    detectRoute = detectRoute,
                 )
             }
         }

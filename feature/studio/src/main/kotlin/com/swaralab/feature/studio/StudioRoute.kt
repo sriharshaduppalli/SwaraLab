@@ -4,6 +4,9 @@ import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
@@ -227,6 +230,7 @@ fun StudioRoute(
     initialSing: String = "",
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val viewModel: StudioViewModel = viewModel(
         factory = StudioViewModel.factory(
             sessionId = sessionId,
@@ -259,8 +263,27 @@ fun StudioRoute(
             takeCatalog = takeCatalog,
             takeConversion = takeConversion,
             analytics = analytics,
+            detectRoute = { AudioRouteDetector.detect(context) },
         ),
     )
+    // Follow headphone plug/unplug live: connecting wireless headphones while the
+    // stage is blocked re-detects the route and re-arms without a stale Retry loop.
+    DisposableEffect(Unit) {
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val deviceCallback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                viewModel.recheckAudioRoute()
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                viewModel.recheckAudioRoute()
+            }
+        }
+        runCatching { manager?.registerAudioDeviceCallback(deviceCallback, null) }
+        onDispose {
+            runCatching { manager?.unregisterAudioDeviceCallback(deviceCallback) }
+        }
+    }
     val ui by viewModel.ui.collectAsState()
     val pendingKeep by viewModel.pendingKeep.collectAsState()
     val stageTake by viewModel.stageTake.collectAsState()
@@ -282,7 +305,6 @@ fun StudioRoute(
         viewModel.audio.state.map { it.captureFailed }.distinctUntilChanged()
     }.collectAsState(initial = false)
     val state = ui ?: return
-    val context = LocalContext.current
     val copy = LocalAppCopy.current
     val cameraController = remember { SingerCameraController(context) }
     val engineStatus by remember(viewModel.audio) {
