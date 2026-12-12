@@ -78,6 +78,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.delay
@@ -98,6 +99,9 @@ class HomeViewModel(
     val searchQuery: StateFlow<String> = queryState.asStateFlow()
     private val refreshingState = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = refreshingState.asStateFlow()
+    val totalCount: StateFlow<Int> = listed
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     val recent: StateFlow<List<SessionSummary>> = combine(
         listed,
         queryState.debounce(300).onStart { emit(queryState.value) },
@@ -196,6 +200,7 @@ fun HomeRoute(
     analytics: Analytics = NoOpAnalytics,
     onVoiceGym: () -> Unit = {},
     onTrending: () -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
     gymStreak: () -> Int = { 0 },
     modifier: Modifier = Modifier,
 ) {
@@ -373,6 +378,16 @@ fun HomeRoute(
                     actionLabel = copy.listenTake.takeIf { row.takeCount > 0 },
                     onAction = { onListen(row.id) }.takeIf { row.takeCount > 0 },
                 )
+            }
+            val totalCount by viewModel.totalCount.collectAsState()
+            if (totalCount > recent.size) {
+                TextButton(onClick = onOpenLibrary, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "See all $totalCount songs in Library →",
+                        color = SwaraColors.Teal,
+                        maxLines = 1,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(72.dp))

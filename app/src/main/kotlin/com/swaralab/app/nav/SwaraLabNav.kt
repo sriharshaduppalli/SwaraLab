@@ -376,6 +376,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             onListen = { id -> nav.navigate(Routes.listen(id)) },
                             onVoiceGym = { nav.navigate(Screen.Gym.route) },
                             onTrending = { openTab(2) },
+                            onOpenLibrary = { openTab(4) },
                             gymStreak = { graph.gymProgress.load().streakDays },
                             analytics = graph.analytics,
                         )
