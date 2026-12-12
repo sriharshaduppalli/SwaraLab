@@ -1202,6 +1202,12 @@ class AndroidAudioEngine(
             val player = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
                 isLooping = loop
+                // A decoder error mid-file used to leave a zombie "playing"
+                // state — stop cleanly so the user can simply tap play again.
+                setOnErrorListener { _, _, _ ->
+                    scope.launch { stopPlayback() }
+                    true
+                }
                 if (!loop && !asBacking) {
                     setOnCompletionListener { stopPlayback() }
                 }
@@ -1238,59 +1244,80 @@ class AndroidAudioEngine(
     private fun startPlaybackClock(player: MediaPlayer) {
         playbackTickJob?.cancel()
         playbackTickJob = scope.launch {
+            // 250ms: polling currentPosition too aggressively is a known
+            // MediaPlayer stutter source on some OEM stacks.
             while (isActive && mediaPlayer === player) {
                 val pos = runCatching {
                     if (player.isPlaying) player.currentPosition.toLong() else -1L
                 }.getOrDefault(-1L)
                 if (pos < 0L) break
                 states.update { it.copy(positionMs = pos) }
-                delay(80L)
+                delay(250L)
             }
         }
     }
 
+    /**
+     * Live waveform/pitch meter for WAV previews. Reads only the playing
+     * window through a RandomAccessFile — loading multi-MB takes fully into
+     * memory caused allocation spikes and playback hiccups.
+     */
     private fun startWavPlaybackMeter(wavFile: File, player: MediaPlayer) {
         playbackMeterJob?.cancel()
         playbackMeterJob = scope.launch {
-            val bytes = runCatching { wavFile.readBytes() }.getOrNull() ?: return@launch
-            if (bytes.size <= 44) return@launch
-            val sampleRate = ByteBuffer.wrap(bytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceAtLeast(8_000)
-            val channels = ByteBuffer.wrap(bytes, 22, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceIn(1, 2)
-            val totalFrames = (bytes.size - 44) / (2 * channels)
-            if (totalFrames <= 64) return@launch
-            val pcm = ByteBuffer.wrap(bytes, 44, bytes.size - 44).order(ByteOrder.LITTLE_ENDIAN)
-            val mono = ShortArray(totalFrames)
-            for (i in 0 until totalFrames) {
-                val left = pcm.short.toInt()
-                val sample = if (channels > 1) {
-                    val right = pcm.short.toInt()
-                    ((left + right) / 2)
-                } else {
-                    left
-                }
-                mono[i] = sample.coerceIn(-32767, 32767).toShort()
+            var sampleRate = 48_000
+            var channels = 1
+            var totalFrames = 0L
+            val raf = runCatching { RandomAccessFile(wavFile, "r") }.getOrNull() ?: return@launch
+            var parsedOk = true
+            runCatching {
+                val header = ByteArray(44)
+                raf.readFully(header)
+                sampleRate = ByteBuffer.wrap(header, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceAtLeast(8_000)
+                channels = ByteBuffer.wrap(header, 22, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceIn(1, 2)
+                totalFrames = (raf.length() - 44L) / (2L * channels)
+            }.getOrElse {
+                parsedOk = false
             }
-
+            if (!parsedOk || totalFrames <= 64) {
+                runCatching { raf.close() }
+                return@launch
+            }
             val frameSize = 2048
             val frameBuffer = ShortArray(frameSize)
-            while (isActive && mediaPlayer === player) {
-                val posMs = runCatching {
-                    if (player.isPlaying) player.currentPosition else -1
-                }.getOrDefault(-1)
-                if (posMs < 0) break
-                val startSample = ((posMs.toLong() * sampleRate) / 1000L).toInt().coerceIn(0, max(0, totalFrames - 1))
-                val count = (totalFrames - startSample).coerceIn(0, frameSize)
-                if (count > 64) {
-                    System.arraycopy(mono, startSample, frameBuffer, 0, count)
+            try {
+                while (isActive && mediaPlayer === player) {
+                    val posMs = runCatching {
+                        if (player.isPlaying) player.currentPosition else -1
+                    }.getOrDefault(-1)
+                    if (posMs < 0) break
+                    val maxStart = (totalFrames - frameSize).coerceAtLeast(0)
+                    val startSample = ((posMs.toLong() * sampleRate) / 1000L).coerceIn(0L, maxStart)
+                    raf.seek(44L + startSample * 2L * channels)
+                    val shortsToRead = (frameSize * channels).coerceAtMost(
+                        ((raf.length() - 44L - startSample * 2L * channels) / 2L).toInt().coerceAtLeast(0),
+                    )
+                    if (shortsToRead < 128) break
+                    val raw = ByteArray(shortsToRead * 2)
+                    raf.readFully(raw)
+                    val wrapped = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                    val monoCount = shortsToRead / channels
+                    for (i in 0 until monoCount) {
+                        val left = wrapped.get(i * channels).toInt()
+                        val sample = if (channels > 1) (left + wrapped.get(i * channels + 1).toInt()) / 2 else left
+                        frameBuffer[i] = sample.coerceIn(-32767, 32767).toShort()
+                    }
                     val updatedMetrics = VocalSignalAnalyzer.analyzeFrame(
                         samples = frameBuffer,
-                        length = count,
+                        length = monoCount,
                         sampleRate = sampleRate,
                         previous = states.value.metrics,
                     )
                     states.update { it.copy(metrics = updatedMetrics) }
+                    delay(250L)
                 }
-                delay(95L)
+            } finally {
+                runCatching { raf.close() }
             }
         }
     }
@@ -1334,6 +1361,9 @@ class AndroidAudioEngine(
 
     override fun disarm() {
         stopPlayback()
+        // Safety: make sure no exclusive-mode capture stream lingers after an
+        // abnormal take end — it can disturb background playback.
+        runCatching { OboeMic.stop() }
         countInJob?.cancel()
         countInJob = null
         val job = recordingJob

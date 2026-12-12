@@ -189,9 +189,12 @@ fun ImportRoute(
             takeCatalog = takeCatalog,
             metadata = AndroidMetadataReader(),
             copyStream = { uri, dest ->
-                context.contentResolver.openInputStream(uri)?.use { input ->
+                // Verify the copy: an empty or header-only file would play as
+                // hiccups and stops, so treat it as a failed import.
+                val copied = context.contentResolver.openInputStream(uri)?.use { input ->
                     dest.outputStream().use { out -> input.copyTo(out) }
                 } != null
+                copied && dest.length() > 44L
             },
             displayNameOf = { uri ->
                 context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
