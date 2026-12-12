@@ -332,6 +332,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                         4 -> LibraryRoute(
                             listSessions = graph.listSessions,
                             deleteSession = graph.deleteSession,
+                            renameSession = graph.renameSession,
                             onOpen = { id -> nav.navigate(Routes.studio(id)) },
                             onListen = { id -> nav.navigate(Routes.listen(id)) },
                         )
@@ -350,6 +351,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             onReplayOnboarding = { showOnboarding = true },
                             takeCatalog = graph.takeCatalog,
                             boothProfile = graph.appSettings,
+                            gymProgressProvider = { graph.gymProgress.load() },
                             appLanguage = appLanguage,
                             onAppLanguage = { language ->
                                 graph.appSettings.setUiLanguage(language.tag)
@@ -368,6 +370,9 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             onOpen = { id -> nav.navigate(Routes.studio(id)) },
                             onImport = { nav.navigate(Screen.Import.route) },
                             onListen = { id -> nav.navigate(Routes.listen(id)) },
+                            onVoiceGym = { nav.navigate(Screen.Gym.route) },
+                            onTrending = { openTab(2) },
+                            gymStreak = { graph.gymProgress.load().streakDays },
                             analytics = graph.analytics,
                         )
                     }
@@ -405,6 +410,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                 VoiceGymRoute(
                     onBack = { nav.popBackStack() },
                     onBookClass = { nav.navigate(Screen.Guru.route) },
+                    gymProgress = graph.gymProgress,
                 )
             }
             composable(

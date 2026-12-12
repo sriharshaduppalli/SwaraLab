@@ -390,6 +390,7 @@ fun AccountRoute(
     onReplayOnboarding: () -> Unit = {},
     takeCatalog: TakeCatalog? = null,
     boothProfile: BoothProfile? = null,
+    gymProgressProvider: (() -> com.swaralab.domain.learn.GymProgress?)? = null,
     appLanguage: AppLanguage,
     onAppLanguage: (AppLanguage) -> Unit,
     themeId: SwaraThemeId,
@@ -660,6 +661,22 @@ fun AccountRoute(
             style = MaterialTheme.typography.titleMedium,
         )
         ThemeSwatchGrid(selected = themeId, onSelect = onTheme)
+        gymProgressProvider?.invoke()?.takeIf { it.hasAnyActivity }?.let { gym ->
+            Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(text = "Voice Gym", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = buildList {
+                        add("🔥 ${gym.streakDays}-day streak (best ${gym.bestStreakDays})")
+                        add("${gym.totalExercises} exercises completed")
+                        if (gym.quickMatchBest > 0) add("Best Quick Match: ${gym.quickMatchBest}")
+                        if (gym.sargamCompletions > 0) add("Sargam ladders: ${gym.sargamCompletions}")
+                        if (gym.tuneSaHolds > 0) add("Sa holds: ${gym.tuneSaHolds}")
+                    }.joinToString("\n"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SwaraColors.Muted,
+                )
+            }
+        }
         Text(text = copy.settings, style = MaterialTheme.typography.titleMedium)
         SettingsRow(copy.storage, copy.storageBody) { onStorage() }
         SettingsRow(copy.clearCache) { viewModel.clearMixCache(context.cacheDir) }

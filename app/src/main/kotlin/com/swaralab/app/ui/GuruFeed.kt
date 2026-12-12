@@ -28,6 +28,14 @@ object GuruFeed {
         return GuruManifestParser.parse(runCatching { file.readText() }.getOrDefault(""))
     }
 
+    /** Optional waitlist address from the manifest root, for the empty state. */
+    fun notifyEmail(context: Context): String? {
+        val file = cacheFile(context)
+        if (!file.isFile) return null
+        return GuruManifestParser.parseManifest(runCatching { file.readText() }.getOrDefault(""))
+            .notifyEmail?.takeIf { it.contains("@") }
+    }
+
     suspend fun refresh(context: Context): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val conn = URL(MANIFEST_URL).openConnection() as HttpURLConnection

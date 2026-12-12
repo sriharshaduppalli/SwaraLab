@@ -43,6 +43,7 @@ import com.swaralab.domain.usecase.UpdateVocalSyncOffset
 import com.swaralab.engine.audio.AndroidAudioEngine
 import com.swaralab.engine.render.WavMixRenderEngine
 import com.swaralab.session.FileAccountRepository
+import com.swaralab.session.FileGymProgress
 import com.swaralab.domain.port.Analytics
 import com.swaralab.domain.port.AnalyticsEvent
 import com.swaralab.session.FileAnalytics
@@ -104,6 +105,7 @@ class SwaraLabGraph(context: Context) {
     val restoreSession = RestoreSession(sessions)
     val cleanUnusedTakes = CleanUnusedTakes(sessions, takeCatalog)
     val sessionAutoSave = SessionAutoSave(sessions, appSettings)
+    val gymProgress = FileGymProgress(File(filesDir, "swaralab/gym-progress.json"))
     val invitePack = SessionInvitePack(projectsDir, SessionCodec(), ids, clock)
     val registerAccount = RegisterAccount(accounts, ids)
     val signIn = SignIn(accounts)

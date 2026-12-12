@@ -52,10 +52,12 @@ import androidx.core.content.ContextCompat
 import com.swaralab.domain.audio.VocalMetrics
 import com.swaralab.domain.audio.VocalSignalAnalyzer
 import com.swaralab.domain.audio.VoiceGym
+import com.swaralab.domain.learn.GymProgressBook
 import com.swaralab.ui.BoothCanvas
 import com.swaralab.ui.LocalAppCopy
 import com.swaralab.ui.PageHero
 import com.swaralab.ui.SwaraColors
+import com.swaralab.session.FileGymProgress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -176,8 +178,8 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
     }
 }
 
-/** Seamless looping tone player used for the Sa drone and the metronome. */
-private class LoopPlayer {
+/** Seamless looping tone player used for the Sa drone, the metronome, and Trending previews. */
+class LoopPlayer {
     private var track: AudioTrack? = null
 
     fun playTone(freqHz: Double, seconds: Double = 2.0, volume: Float = 0.30f) {
@@ -248,6 +250,40 @@ private class LoopPlayer {
         }
         track = null
     }
+
+    /** Loops a rendered 48 kHz stereo WAV file (used for Trending previews). */
+    fun playFile(wavFile: java.io.File): Boolean {
+        stop()
+        return runCatching {
+            val bytes = wavFile.readBytes()
+            if (bytes.size <= 44) return@runCatching false
+            val pcm = bytes.copyOfRange(44, bytes.size)
+            val frames = pcm.size / 4 // stereo 16-bit
+            if (frames <= 0) return@runCatching false
+            val newTrack = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(48_000)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .build(),
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(pcm.size)
+                .build()
+            newTrack.write(pcm, 0, pcm.size)
+            newTrack.setLoopPoints(0, frames, -1)
+            newTrack.play()
+            track = newTrack
+            true
+        }.getOrDefault(false)
+    }
 }
 
 private val SWARA_STEPS = listOf("Sa", "Re", "Ga", "Ma", "Pa")
@@ -256,6 +292,7 @@ private val SWARA_STEPS = listOf("Sa", "Re", "Ga", "Ma", "Pa")
 fun VoiceGymRoute(
     onBack: () -> Unit,
     onBookClass: () -> Unit = {},
+    gymProgress: FileGymProgress? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -323,6 +360,11 @@ fun VoiceGymRoute(
     }
 
     // Feed the live samples to the active exercise coach.
+    val todayEpochDay = java.time.LocalDate.now().toEpochDay()
+    var tuneSaLogged by remember(exercise, tonicHz) { mutableStateOf(false) }
+    var sargamLogged by remember(exercise, tonicHz) { mutableStateOf(false) }
+    var quickFireWasRunning by remember { mutableStateOf(false) }
+    var lastSlideReps by remember(exercise, tonicHz) { mutableStateOf(0) }
     androidx.compose.runtime.LaunchedEffect(lastSample) {
         val sample = lastSample ?: return@LaunchedEffect
         when (exercise) {
@@ -332,8 +374,7 @@ fun VoiceGymRoute(
             }
             GymExercise.SARGAM -> {
                 sargamStep = sargamCoach.onSample(sample.voiced, sample.pitchHz, dtMs = 40L)
-            }
-            GymExercise.BEAT -> {
+            }            GymExercise.BEAT -> {
                 if (sample.onset && metronomeOn) {
                     val verdict = beatJudge.verdictFor(sample.atMs)
                     beatVerdict = verdict
@@ -378,6 +419,48 @@ fun VoiceGymRoute(
                 break
             }
             delay(100)
+        }
+    }
+
+    // Persist Voice Gym progress whenever an exercise is completed.
+    androidx.compose.runtime.LaunchedEffect(holdVerdict) {
+        if (holdVerdict?.passed == true && !tuneSaLogged) {
+            tuneSaLogged = true
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                gymProgress?.update { GymProgressBook.withTuneSa(it, todayEpochDay) }
+            }
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(sargamStep) {
+        if (sargamStep?.done == true && !sargamLogged) {
+            sargamLogged = true
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                gymProgress?.update { GymProgressBook.withSargam(it, todayEpochDay) }
+            }
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(quickFireRunning) {
+        if (quickFireWasRunning && !quickFireRunning && quickFireCoach.score > 0) {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                gymProgress?.update { GymProgressBook.withQuickMatch(it, todayEpochDay, quickFireCoach.score) }
+            }
+        }
+        quickFireWasRunning = quickFireRunning
+    }
+    androidx.compose.runtime.LaunchedEffect(beatOnsets) {
+        if (beatOnsets > 0 && beatOnsets % 8 == 0) {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                gymProgress?.update { GymProgressBook.withBeat(it, todayEpochDay, beatAccuracy) }
+            }
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(slideStep) {
+        val reps = slideStep?.reps ?: 0
+        if (reps > lastSlideReps) {
+            lastSlideReps = reps
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                gymProgress?.update { GymProgressBook.withSlide(it, todayEpochDay, reps) }
+            }
         }
     }
 
@@ -468,6 +551,7 @@ fun VoiceGymRoute(
                     onReset = {
                         holdTracker.reset()
                         holdVerdict = null
+                        tuneSaLogged = false
                     },
                 )
                 GymExercise.SARGAM -> SargamPanel(
@@ -481,6 +565,7 @@ fun VoiceGymRoute(
                         players.stop()
                         sargamCoach.reset()
                         sargamStep = null
+                        sargamLogged = false
                     },
                 )
                 GymExercise.BEAT -> BeatPanel(

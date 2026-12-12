@@ -56,3 +56,6 @@ SwaraLab's own no-payments promise.
   the app only ever shows enabled teachers.
 - The app tries `bookingUrl` first, then WhatsApp (with a prefilled
   introduction message), then email.
+- Optional root field `"notifyEmail"`: when no teacher is enabled, the empty
+  state shows a **"Tell me when teachers arrive"** button that composes an
+  email to that address. Leave it out (or null) to hide the button.

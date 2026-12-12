@@ -33,8 +33,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -192,6 +194,9 @@ fun HomeRoute(
     onImport: () -> Unit = {},
     onListen: (String) -> Unit = {},
     analytics: Analytics = NoOpAnalytics,
+    onVoiceGym: () -> Unit = {},
+    onTrending: () -> Unit = {},
+    gymStreak: () -> Int = { 0 },
     modifier: Modifier = Modifier,
 ) {
     val viewModel: HomeViewModel = viewModel(
@@ -229,8 +234,7 @@ fun HomeRoute(
             .padding(horizontal = 20.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        GlassCard(modifier = Modifier.fillMaxWidth(), padded = false) {
-            Box(Modifier.fillMaxWidth()) {
+        GlassCard(modifier = Modifier.fillMaxWidth(), padded = false) {            Box(Modifier.fillMaxWidth()) {
                 Image(
                     painter = painterResource(UiR.drawable.swaralab_mark),
                     contentDescription = "SwaraLab",
@@ -256,6 +260,31 @@ fun HomeRoute(
                         color = SwaraColors.Muted,
                     )
                 }
+            }
+        }
+        val gymStreakDays = remember { gymStreak() }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QuickActionCard("🎤", "Sing now", Modifier.weight(1f)) { viewModel.start(SessionKind.SONG) }
+            QuickActionCard("🏋", "Voice Gym", Modifier.weight(1f), onVoiceGym)
+            QuickActionCard("🔥", "Trending", Modifier.weight(1f), onTrending)
+        }
+        if (gymStreakDays > 0) {
+            Surface(
+                onClick = onVoiceGym,
+                shape = RoundedCornerShape(14.dp),
+                color = SwaraColors.Gold.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, SwaraColors.Gold.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "🔥 $gymStreakDays-day Voice Gym streak — keep it alive!",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SwaraColors.Ink,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
             }
         }
         lastSong?.let { (_, title) ->
@@ -387,4 +416,36 @@ internal fun boothRowDetail(row: SessionSummary): String {
         SessionKind.VIDEO -> "Video"
     }
     return "$kind · $takes · $day"
+}
+
+@Composable
+private fun QuickActionCard(
+    icon: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = SwaraColors.Card.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, SwaraColors.Line),
+        modifier = modifier,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(icon, fontSize = 20.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = SwaraColors.Ink,
+                maxLines = 1,
+            )
+        }
+    }
 }

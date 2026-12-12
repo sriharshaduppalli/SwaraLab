@@ -49,6 +49,7 @@ fun GuruRoute(
 ) {
     val context = LocalContext.current
     var gurus by remember { mutableStateOf(GuruFeed.cached(context)) }
+    var notifyEmail by remember { mutableStateOf(GuruFeed.notifyEmail(context)) }
     var note by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
 
@@ -56,7 +57,25 @@ fun GuruRoute(
         refreshing = true
         GuruFeed.refresh(context)
         gurus = GuruFeed.cached(context)
+        notifyEmail = GuruFeed.notifyEmail(context)
         refreshing = false
+    }
+
+    fun joinWaitlist() {
+        val email = notifyEmail ?: return
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse(
+                        "mailto:$email?subject=" +
+                            Uri.encode("SwaraLab mentors — please notify me") +
+                            "&body=" +
+                            Uri.encode("Hi SwaraLab team, please let me know when singing teachers are available for 1-on-1 classes."),
+                    ),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure { note = "Could not open an email app on this phone." }
     }
 
     fun book(guru: GuruProfile) {
@@ -152,6 +171,11 @@ fun GuruRoute(
                             style = MaterialTheme.typography.bodyMedium,
                             color = SwaraColors.Muted,
                         )
+                        if (notifyEmail != null) {
+                            OutlinedButton(onClick = ::joinWaitlist, modifier = Modifier.fillMaxWidth()) {
+                                Text("Tell me when teachers arrive", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }

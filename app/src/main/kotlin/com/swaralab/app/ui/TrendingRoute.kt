@@ -81,7 +81,35 @@ fun TrendingRoute(
     var languageFilter by remember { mutableStateOf("All") }
     var feedVersion by remember { mutableStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
+    var previewId by remember { mutableStateOf<String?>(null) }
+    val previewPlayer = remember { LoopPlayer() }
     val scope = rememberCoroutineScope()
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { previewPlayer.stop() }
+    }
+
+    fun togglePreview(song: TrendingSong) {
+        if (preparingId != null) return
+        if (previewId == song.id) {
+            previewPlayer.stop()
+            previewId = null
+            return
+        }
+        previewPlayer.stop()
+        val cache = File(context.cacheDir, "trending-preview-${song.id}.wav")
+        if (!cache.isFile || cache.length() <= 44L) {
+            if (!TrendingLoops.render(song, cache)) {
+                note = "Preview could not be created on this device."
+                return
+            }
+        }
+        if (previewPlayer.playFile(cache)) {
+            previewId = song.id
+        } else {
+            note = "Preview could not play on this device."
+        }
+    }
 
     // Fetch the open-license manifest from the repo so new songs appear
     // without an app update; offline, the bundled catalog keeps the tab alive.
@@ -109,9 +137,11 @@ fun TrendingRoute(
         Random(weekSeed.toLong()).let { rng -> merged.shuffled(rng).take(3).toSet() }
     }
 
-    fun sing(song: TrendingSong) {
+    fun sing(song: TrendingSong, instrumental: Boolean = false) {
         if (preparingId != null) return
         preparingId = song.id
+        previewPlayer.stop()
+        previewId = null
         progress = if (song.isRemote) 0.02f else -1f
         note = null
         scope.launch {
@@ -121,8 +151,8 @@ fun TrendingRoute(
                 val relativePath: String
                 val durationMs: Long
                 if (song.isRemote) {
-                    // Stream the open-license recording, then transcode it to
-                    // the 48 kHz WAV the studio backing bed expects.
+                    // Stream the open-license recording, then prepare the
+                    // 48 kHz WAV the studio backing bed expects.
                     val raw = File(sessionFolder, SessionLayout.backingFile("trending-${song.id}-src"))
                     val downloaded = TrendingFeed.download(song.audioUrl!!, raw) { fraction ->
                         progress = fraction
@@ -131,9 +161,19 @@ fun TrendingRoute(
                     progress = 1f
                     val wavRelative = SessionLayout.backingFile("trending-${song.id}.wav")
                     val wav = File(sessionFolder, wavRelative)
-                    durationMs = render.transcodeToWav48k(raw, wav)
+                    durationMs = if (instrumental) {
+                        // Vocal-cancel the original recording into a sing-along bed.
+                        val result = render.writeInstrumental(raw, wav)
+                        val ms = (result as? com.swaralab.domain.port.InstrumentalResult.Written)?.durationMs ?: 0L
+                        if (ms <= 0L) error("instrumental failed")
+                        ms
+                    } else {
+                        val ms = render.transcodeToWav48k(raw, wav)
+                        if (ms <= 0L) error("transcode failed")
+                        ms
+                    }
                     raw.delete()
-                    if (durationMs <= 0L) error("transcode failed")
+                    if (durationMs <= 0L) error("prepare failed")
                     relativePath = wavRelative
                 } else {
                     relativePath = SessionLayout.backingFile("trending-${song.id}.wav")
@@ -227,6 +267,9 @@ fun TrendingRoute(
                         progress = progress,
                         enabled = preparingId == null,
                         singLabel = copy.sing,
+                        previewing = previewId == song.id,
+                        onPreview = { togglePreview(song) },
+                        onInstrumental = { sing(song, instrumental = true) },
                         onSing = { sing(song) },
                     )
                 }
@@ -252,6 +295,9 @@ fun TrendingRoute(
                     progress = progress,
                     enabled = preparingId == null,
                     singLabel = copy.sing,
+                    previewing = previewId == song.id,
+                    onPreview = { togglePreview(song) },
+                    onInstrumental = { sing(song, instrumental = true) },
                     onSing = { sing(song) },
                 )
             }
@@ -271,6 +317,9 @@ private fun ColumnScope.SongCard(
     progress: Float,
     enabled: Boolean,
     singLabel: String,
+    previewing: Boolean = false,
+    onPreview: (() -> Unit)? = null,
+    onInstrumental: (() -> Unit)? = null,
     onSing: () -> Unit,
 ) {
     Surface(
@@ -304,6 +353,7 @@ private fun ColumnScope.SongCard(
                         } else {
                             buildList {
                                 add("${song.raga} · ${song.tempoBpm} BPM · ${song.keyName}")
+                                add("${TrendingLoops.durationMs(song) / 1000}s loop")
                                 add(song.language)
                             }.joinToString(" · ")
                         },
@@ -320,6 +370,32 @@ private fun ColumnScope.SongCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (onPreview != null && !song.isRemote) {
+                        androidx.compose.material3.TextButton(
+                            onClick = onPreview,
+                            enabled = enabled,
+                            modifier = Modifier.padding(top = 2.dp),
+                        ) {
+                            Text(
+                                if (previewing) "■ Stop preview" else "▶ Preview the loop",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (onInstrumental != null && song.isRemote) {
+                        androidx.compose.material3.TextButton(
+                            onClick = onInstrumental,
+                            enabled = enabled,
+                            modifier = Modifier.padding(top = 2.dp),
+                        ) {
+                            Text(
+                                "Try the instrumental version",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
                 Button(
                     onClick = onSing,

@@ -47,9 +47,11 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.swaralab.domain.command.SessionEdit
 import com.swaralab.domain.model.SessionKind
 import com.swaralab.domain.usecase.DeleteSession
 import com.swaralab.domain.usecase.ListSessions
+import com.swaralab.domain.usecase.RenameSession
 import com.swaralab.ui.BoothCanvas
 import com.swaralab.ui.EmptyState
 import com.swaralab.ui.GlassSurface
@@ -79,6 +81,7 @@ data class LibraryRow(
 class LibraryViewModel(
     private val listSessions: ListSessions,
     private val deleteSession: DeleteSession,
+    private val renameSession: RenameSession? = null,
 ) : ViewModel() {
     private val rowsState = MutableStateFlow<List<LibraryRow>>(emptyList())
     val rows: StateFlow<List<LibraryRow>> = rowsState.asStateFlow()
@@ -116,9 +119,20 @@ class LibraryViewModel(
         }
     }
 
-    fun delete(id: String) {
+    fun rename(id: String, title: String) {
         viewModelScope.launch {
-            deleteSession(id)
+            val result = renameSession?.invoke(id, title)
+            statusState.value = if (result is SessionEdit.Applied) {
+                "Renamed to \"$title\"."
+            } else {
+                "Could not rename that session."
+            }
+            refresh()
+        }
+    }
+
+    fun delete(id: String) {
+        viewModelScope.launch {            deleteSession(id)
             refresh()
         }
     }
@@ -127,8 +141,9 @@ class LibraryViewModel(
         fun factory(
             listSessions: ListSessions,
             deleteSession: DeleteSession,
+            renameSession: RenameSession? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
-            initializer { LibraryViewModel(listSessions, deleteSession) }
+            initializer { LibraryViewModel(listSessions, deleteSession, renameSession) }
         }
     }
 }
@@ -144,12 +159,13 @@ private fun SessionKind.label(): String = when (this) {
 fun LibraryRoute(
     listSessions: ListSessions,
     deleteSession: DeleteSession,
+    renameSession: RenameSession? = null,
     onOpen: (String) -> Unit,
     onListen: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val viewModel: LibraryViewModel = viewModel(
-        factory = LibraryViewModel.factory(listSessions, deleteSession),
+        factory = LibraryViewModel.factory(listSessions, deleteSession, renameSession),
     )
     val rows by viewModel.rows.collectAsState()
     val status by viewModel.status.collectAsState()
@@ -167,7 +183,12 @@ fun LibraryRoute(
 
     var kindFilter by remember { mutableStateOf<SessionKind?>(null) }
     var menuFor by remember { mutableStateOf<String?>(null) }
-    val visible = if (kindFilter == null) rows else rows.filter { it.kind == kindFilter }
+    var searchQuery by remember { mutableStateOf("") }
+    var pendingRename by remember { mutableStateOf<LibraryRow?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    val visible = rows
+        .filter { kindFilter == null || it.kind == kindFilter }
+        .filter { searchQuery.isBlank() || it.title.contains(searchQuery.trim(), ignoreCase = true) }
 
     BoothCanvas(intensity = 0.5f, modifier = modifier) {
     PullToRefreshBox(
@@ -186,6 +207,14 @@ fun LibraryRoute(
             title = copy.tabLibrary,
             body = copy.songsLine,
             accent = SwaraColors.Gold,
+        )
+        androidx.compose.material3.OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("Search your songs…") },
+            shape = RoundedCornerShape(14.dp),
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
@@ -298,6 +327,14 @@ fun LibraryRoute(
                                     expanded = menuFor == row.id,
                                     onDismissRequest = { menuFor = null },
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Rename") },
+                                        onClick = {
+                                            menuFor = null
+                                            pendingRename = row
+                                            renameDraft = row.title
+                                        },
+                                    )
                                     if (row.takeCount > 0) {
                                         DropdownMenuItem(
                                             text = { Text(copy.listenTake) },
@@ -323,6 +360,32 @@ fun LibraryRoute(
         }
     }
     }
+    }
+    pendingRename?.let { row ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingRename = null },
+            title = { Text("Rename session") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.rename(row.id, renameDraft.trim())
+                        pendingRename = null
+                    },
+                    enabled = renameDraft.isNotBlank(),
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRename = null }) { Text(copy.cancel) }
+            },
+        )
     }
     pendingDelete?.let { row ->
         AlertDialog(

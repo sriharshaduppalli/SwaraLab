@@ -218,7 +218,7 @@ private fun OnboardMark(kind: Int) {
                     style = Stroke(width = 4.dp.toPx()),
                 )
             }
-            else -> {
+            2 -> {
                 val left = Offset(cx - 18.dp.toPx(), cy - 22.dp.toPx())
                 drawPath(
                     path = androidx.compose.ui.graphics.Path().apply {
@@ -230,6 +230,21 @@ private fun OnboardMark(kind: Int) {
                     color = teal,
                 )
             }
+            else -> {
+                // Rising bars: discover, train, and grow with the new tabs.
+                val baseY = cy + 26.dp.toPx()
+                val xs = listOf(cx - 26.dp.toPx(), cx, cx + 26.dp.toPx())
+                val heights = listOf(20.dp.toPx(), 34.dp.toPx(), 48.dp.toPx())
+                xs.forEachIndexed { index, x ->
+                    drawLine(
+                        color = if (index == 2) gold else teal,
+                        start = Offset(x, baseY),
+                        end = Offset(x, baseY - heights[index]),
+                        strokeWidth = 8.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
         }
     }
 }
@@ -238,4 +253,5 @@ private fun onboardingPages(copy: AppCopy): List<OnboardingPage> = listOf(
     OnboardingPage(copy.singFromPhone, copy.singFromPhoneBody, 0),
     OnboardingPage(copy.sing, copy.howToSingBody, 1),
     OnboardingPage(copy.mixSave, copy.onboardShareBody, 2),
+    OnboardingPage(copy.onboardLearnTitle, copy.onboardLearnBody, 3),
 )

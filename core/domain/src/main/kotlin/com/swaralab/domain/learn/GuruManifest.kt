@@ -31,6 +31,8 @@ data class GuruProfile(
 data class GuruManifest(
     val version: Int = 1,
     val gurus: List<GuruProfile> = emptyList(),
+    /** Optional waitlist address shown on the empty "Book a class" screen. */
+    val notifyEmail: String? = null,
 )
 
 object GuruManifestParser {
@@ -39,9 +41,11 @@ object GuruManifestParser {
         isLenient = true
     }
 
-    /** Tolerant parse; only [GuruProfile.enabled] entries are returned. */
-    fun parse(raw: String): List<GuruProfile> = runCatching {
-        json.decodeFromString<GuruManifest>(raw).gurus
-            .filter { it.enabled && it.id.isNotBlank() && it.name.isNotBlank() }
-    }.getOrDefault(emptyList())
+    /** Tolerant parse; only [GuruProfile.enabled] entries with identity are returned. */
+    fun parse(raw: String): List<GuruProfile> = parseManifest(raw).gurus
+        .filter { it.enabled && it.id.isNotBlank() && it.name.isNotBlank() }
+
+    fun parseManifest(raw: String): GuruManifest = runCatching {
+        json.decodeFromString<GuruManifest>(raw)
+    }.getOrDefault(GuruManifest())
 }
