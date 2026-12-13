@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,6 +29,10 @@ import java.io.File
 fun StorageScreen(
     totalUsedMb: Long,
     recordings: List<SessionSummary>,
+    notice: String? = null,
+    onDismissNotice: () -> Unit = {},
+    onBackup: () -> Unit = {},
+    onRestore: () -> Unit = {},
     onDelete: (String) -> Unit,
     onClearCache: () -> Unit,
     onBack: () -> Unit,
@@ -60,6 +65,38 @@ fun StorageScreen(
             color = SwaraColors.Muted,
             modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
         )
+        Text(
+            "Keep your songs safe",
+            style = MaterialTheme.typography.titleMedium,
+            color = SwaraColors.Ink,
+        )
+        Text(
+            "One zip with every song, take and mix on this phone. Save it anywhere you like — restoring adds the sessions back without touching what is already here.",
+            style = MaterialTheme.typography.bodySmall,
+            color = SwaraColors.Muted,
+            modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+        )
+        Button(onClick = onBackup, modifier = Modifier.fillMaxWidth()) {
+            Text("Back up all my songs")
+        }
+        OutlinedButton(onClick = onRestore, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Text("Restore from a backup")
+        }
+        if (notice != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SwaraColors.Teal,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDismissNotice) { Text(copy.back) }
+            }
+        }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(recordings, key = { it.id }) { rec ->
                 GlassTrackCard(
