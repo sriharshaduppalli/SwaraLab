@@ -1,6 +1,7 @@
 package com.swaralab.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -71,6 +72,8 @@ fun TrendingRoute(
     render: RenderEngine,
     projectsDir: File,
     onOpen: (String) -> Unit,
+    favoriteIds: () -> Set<String> = { emptySet() },
+    onToggleFavorite: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -82,6 +85,9 @@ fun TrendingRoute(
     var feedVersion by remember { mutableStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
     var previewId by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var favOnly by remember { mutableStateOf(false) }
+    var favorites by remember { mutableStateOf(favoriteIds()) }
     val preview = remember { android.media.MediaPlayer() }
     val scope = rememberCoroutineScope()
 
@@ -143,8 +149,15 @@ fun TrendingRoute(
     val languages = remember(feedVersion) {
         listOf("All") + merged.map { it.language }.distinct().sorted()
     }
-    val filtered = remember(feedVersion, languageFilter) {
-        if (languageFilter == "All") merged else merged.filter { it.language == languageFilter }
+    val filtered = remember(feedVersion, languageFilter, query, favOnly, favorites) {
+        val q = query.trim()
+        merged
+            .filter { if (languageFilter == "All") true else it.language == languageFilter }
+            .filter { if (favOnly) it.id in favorites else true }
+            .filter {
+                if (q.isEmpty()) true else it.title.contains(q, ignoreCase = true) ||
+                    it.language.contains(q, ignoreCase = true)
+            }
     }
     // Three picks rotate weekly so the tab feels alive without a backend.
     val hot = remember(feedVersion) {
@@ -251,12 +264,24 @@ fun TrendingRoute(
             note?.let { message ->
                 Text(text = message, style = MaterialTheme.typography.bodyMedium, color = SwaraColors.Clay)
             }
+            androidx.compose.material3.OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                placeholder = { Text("Search songs or languages") },
+                modifier = Modifier.fillMaxWidth(),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                FilterChip(
+                    selected = favOnly,
+                    onClick = { favOnly = !favOnly },
+                    label = { Text(if (favOnly) "♥ Favorites" else "♡ Favorites", maxLines = 1, softWrap = false) },
+                )
                 languages.forEach { language ->
                     FilterChip(
                         selected = languageFilter == language,
@@ -287,6 +312,11 @@ fun TrendingRoute(
                         enabled = preparingId == null,
                         singLabel = copy.sing,
                         previewing = previewId == song.id,
+                        favorite = song.id in favorites,
+                        onFavorite = {
+                            favorites = if (song.id in favorites) favorites - song.id else favorites + song.id
+                            onToggleFavorite(song.id)
+                        },
                         onPreview = { togglePreview(song) },
                         onInstrumental = { sing(song, instrumental = true) },
                         onSing = { sing(song) },
@@ -302,7 +332,11 @@ fun TrendingRoute(
             val rest = filtered.filter { it !in hot }
             if (rest.isEmpty() && hotList.isEmpty()) {
                 Text(
-                    text = "No songs in this language yet. Pick another filter.",
+                    text = if (favOnly && favorites.isEmpty()) {
+                        "No favorites yet. Tap the heart on any song to keep it here."
+                    } else {
+                        "No songs match. Clear the search or pick another filter."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = SwaraColors.Muted,
                 )
@@ -315,6 +349,11 @@ fun TrendingRoute(
                     enabled = preparingId == null,
                     singLabel = copy.sing,
                     previewing = previewId == song.id,
+                    favorite = song.id in favorites,
+                    onFavorite = {
+                        favorites = if (song.id in favorites) favorites - song.id else favorites + song.id
+                        onToggleFavorite(song.id)
+                    },
                     onPreview = { togglePreview(song) },
                     onInstrumental = { sing(song, instrumental = true) },
                     onSing = { sing(song) },
@@ -337,6 +376,8 @@ private fun ColumnScope.SongCard(
     enabled: Boolean,
     singLabel: String,
     previewing: Boolean = false,
+    favorite: Boolean = false,
+    onFavorite: () -> Unit = {},
     onPreview: (() -> Unit)? = null,
     onInstrumental: (() -> Unit)? = null,
     onSing: () -> Unit,
@@ -354,13 +395,25 @@ private fun ColumnScope.SongCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        text = song.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = SwaraColors.Ink,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = song.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SwaraColors.Ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (favorite) "♥" else "♡",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (favorite) SwaraColors.Rose else SwaraColors.Muted,
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .clickable(enabled = enabled) { onFavorite() }
+                                .padding(4.dp),
+                        )
+                    }
                     Text(
                         text = if (song.isRemote) {
                             // Real recordings: year + provenance instead of synth specs.

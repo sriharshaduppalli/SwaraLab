@@ -228,9 +228,12 @@ fun StudioRoute(
     onCaptureActive: (Boolean) -> Unit = {},
     updateVocalSyncOffset: UpdateVocalSyncOffset? = null,
     initialSing: String = "",
+    initialLyricTextScale: Float = 1f,
+    onLyricTextScale: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    var lyricTextScale by remember { mutableStateOf(initialLyricTextScale) }
     val viewModel: StudioViewModel = viewModel(
         factory = StudioViewModel.factory(
             sessionId = sessionId,
@@ -739,6 +742,11 @@ fun StudioRoute(
             onRequestPermission = { recordPermissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
             punchStartMs = state.punchStartMs,
             onRetakeLine = { start, end -> viewModel.retakeLine(start, end) },
+            lyricTextScale = lyricTextScale,
+            onLyricTextScale = {
+                lyricTextScale = it
+                onLyricTextScale(it)
+            },
             modifier = Modifier.weight(1f),
             videoSlot = if (state.kind == SessionKind.VIDEO) {
                 {

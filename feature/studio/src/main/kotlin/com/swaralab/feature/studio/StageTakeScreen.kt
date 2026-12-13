@@ -128,6 +128,8 @@ fun StageTakeScreen(
     onRequestPermission: () -> Unit,
     punchStartMs: Long = 0L,
     onRetakeLine: (startMs: Long, endMs: Long) -> Unit = { _, _ -> },
+    lyricTextScale: Float = 1f,
+    onLyricTextScale: (Float) -> Unit = {},
     livePitch: PitchSample? = null,
     keyShiftSemitones: Int = 0,
     playbackRate: Float = 1f,
@@ -178,6 +180,8 @@ fun StageTakeScreen(
             onTrackGain = onTrackGain,
             onEffectChange = onEffectChange,
             onSeekLyric = onSeekLyric,
+            lyricTextScale = lyricTextScale,
+            onLyricTextScale = onLyricTextScale,
             videoSlot = videoSlot,
             modifier = modifier,
         )
@@ -369,6 +373,8 @@ private fun RecordingStage(
     onTrackGain: (Float) -> Unit,
     onEffectChange: (LiveMonitorEffect) -> Unit,
     onSeekLyric: (Int) -> Unit,
+    lyricTextScale: Float = 1f,
+    onLyricTextScale: (Float) -> Unit = {},
     videoSlot: (@Composable () -> Unit)?,
     modifier: Modifier,
 ) {
@@ -423,6 +429,9 @@ private fun RecordingStage(
                 emptyText = copy.emptyLyrics,
                 allLabel = copy.allLyrics,
                 onSeekLine = onSeekLyric,
+                textScale = lyricTextScale,
+                onTextScale = onLyricTextScale,
+                showTextScale = true,
             )
             Spacer(Modifier.weight(1f))
             VocalHearGraph(
@@ -898,6 +907,7 @@ fun AnimatedLyricLine(
     progress: Float = 0f,
     wordIndex: Int = -1,
     words: List<String> = emptyList(),
+    textScale: Float = 1f,
 ) {
     val scale by animateFloatAsState(
         targetValue = if (isActive) 1.08f else 1f,
@@ -912,7 +922,7 @@ fun AnimatedLyricLine(
         if (isActive && words.isNotEmpty()) {
             Text(
                 text = buildAnnotatedWordLine(words, wordIndex),
-                fontSize = 36.sp,
+                fontSize = (36 * textScale).sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
@@ -925,7 +935,7 @@ fun AnimatedLyricLine(
         } else {
             Text(
                 text = text,
-                fontSize = if (isActive) 36.sp else 22.sp,
+                fontSize = (if (isActive) 36.sp else 22.sp) * textScale,
                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                 color = color,
                 textAlign = TextAlign.Center,
@@ -980,6 +990,9 @@ fun LyricsCenterView(
     emptyText: String = "Sing. Add words after this take if you want.",
     allLabel: String = "All lyrics",
     onSeekLine: (Int) -> Unit = {},
+    textScale: Float = 1f,
+    onTextScale: (Float) -> Unit = {},
+    showTextScale: Boolean = false,
 ) {
     var showAll by remember { mutableStateOf(false) }
     if (lyrics.isEmpty()) {
@@ -1022,11 +1035,31 @@ fun LyricsCenterView(
                 fontWeight = FontWeight.Bold,
             )
         }
+        if (showTextScale) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = { onTextScale((textScale - 0.1f).coerceIn(0.8f, 1.8f)) },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                ) { Text("A−", style = MaterialTheme.typography.labelLarge, color = SwaraColors.Muted) }
+                Text(
+                    text = "${(textScale * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SwaraColors.Muted,
+                )
+                TextButton(
+                    onClick = { onTextScale((textScale + 0.1f).coerceIn(0.8f, 1.8f)) },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                ) { Text("A+", style = MaterialTheme.typography.labelLarge, color = SwaraColors.Muted) }
+            }
+        }
         lyrics.getOrNull(index - 1)?.let { line ->
             Text(
                 line.text,
                 color = SwaraColors.Muted.copy(alpha = 0.65f),
-                fontSize = 18.sp,
+                fontSize = (18 * textScale).sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1051,6 +1084,7 @@ fun LyricsCenterView(
                     progress = progress,
                     wordIndex = paintIndex,
                     words = paintWords,
+                    textScale = textScale,
                 )
             }
         }
@@ -1058,7 +1092,7 @@ fun LyricsCenterView(
             Text(
                 line.text,
                 color = SwaraColors.Muted,
-                fontSize = 20.sp,
+                fontSize = (20 * textScale).sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1069,7 +1103,7 @@ fun LyricsCenterView(
             Text(
                 line.text,
                 color = SwaraColors.Muted.copy(alpha = 0.45f),
-                fontSize = 16.sp,
+                fontSize = (16 * textScale).sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()

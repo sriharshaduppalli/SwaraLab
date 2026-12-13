@@ -31,6 +31,7 @@ object LyricVideoRenderer {
         right: FloatArray = left,
         sampleRate: Int,
         clipOffsetMs: Long = 0L,
+        score: Float? = null,
     ): Boolean = runCatching {
         if (left.isEmpty()) return false
         outFile.parentFile?.mkdirs()
@@ -94,6 +95,7 @@ object LyricVideoRenderer {
                             right = right,
                             sampleStart = sampleStart,
                             sampleEnd = sampleEnd,
+                            score = score,
                         )
                         rgbToNv12(bitmap, pixels, yuv)
                         val inBuf = encoder.getInputBuffer(inIndex)
@@ -159,6 +161,7 @@ object LyricVideoRenderer {
         right: FloatArray,
         sampleStart: Int,
         sampleEnd: Int,
+        score: Float? = null,
     ) {
         canvas.drawColor(0xFF0E1520.toInt())
         val insets = SafeFrames.forTarget(document.publish.target)
@@ -197,6 +200,28 @@ object LyricVideoRenderer {
             isFakeBoldText = true
         }
         canvas.drawText(document.publish.target.name, rightInset - 220f, topInset + 74f, badgePaint)
+
+        // Take score badge, drawn under the target badge when the session has a scored take.
+        val shownScore = score?.takeIf { it > 0f }
+        if (shownScore != null) {
+            val label = "Score ${shownScore.roundToInt()}"
+            val chipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF26A69A.toInt()
+                textSize = 34f
+                isFakeBoldText = true
+            }
+            val textWidth = chipPaint.measureText(label)
+            val chipRight = rightInset - 28f
+            val chipTop = topInset + 96f
+            val chipPaint2 = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x3326A69A }
+            canvas.drawRoundRect(
+                RectF(chipRight - textWidth - 32f, chipTop, chipRight, chipTop + 52f),
+                26f,
+                26f,
+                chipPaint2,
+            )
+            canvas.drawText(label, chipRight - textWidth - 16f, chipTop + 38f, chipPaint)
+        }
 
         var sumSq = 0.0
         val count = (sampleEnd - sampleStart).coerceAtLeast(1)

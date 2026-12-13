@@ -133,6 +133,7 @@ class WavMixRenderEngine(
                             right = stereo.right,
                             sampleRate = targetSampleRate,
                             clipOffsetMs = request.clipStartMs.coerceAtLeast(0L),
+                            score = bestTakeScore(sessionFolder),
                         )
                     ) {
                         ExportResult.Written(
@@ -256,6 +257,16 @@ class WavMixRenderEngine(
         val backingLeft: FloatArray?,
         val backingRight: FloatArray?,
     )
+
+    /** Best scored take in this session, for the lyric-video score badge. */
+    private fun bestTakeScore(sessionFolder: File): Float? {
+        val index = File(sessionFolder, SessionLayout.TAKE_INDEX)
+        if (!index.isFile) return null
+        val text = runCatching { index.readText() }.getOrDefault("")
+        val matches = Regex("\"score\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)").findAll(text)
+        val best = matches.mapNotNull { it.groupValues[1].toFloatOrNull() }.maxOrNull() ?: return null
+        return if (best > 0f) best else null
+    }
 
     private fun sliceStereoWindow(
         source: StereoMix,

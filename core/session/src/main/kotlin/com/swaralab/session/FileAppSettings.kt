@@ -14,6 +14,25 @@ class FileAppSettings(private val file: File) : BoothProfile, OpenSessionPointer
 
     fun setThemeId(tag: String) = setProperty("themeId", tag)
 
+    /** Stage lyric text scale for the recording screen. 1f = standard. */
+    fun lyricTextScale(): Float = property("lyricTextScale", "1.0").toFloatOrNull()?.coerceIn(0.8f, 1.8f) ?: 1f
+
+    fun setLyricTextScale(scale: Float) = setProperty("lyricTextScale", scale.coerceIn(0.8f, 1.8f).toString())
+
+    /** Favorited Trending song ids, comma-separated. */
+    fun trendingFavorites(): Set<String> =
+        property("trendingFavorites", "")
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+    fun toggleTrendingFavorite(id: String) {
+        val current = trendingFavorites()
+        val next = if (id in current) current - id else current + id
+        setProperty("trendingFavorites", next.joinToString(","))
+    }
+
     fun firstOpenSeen(): Boolean = property("firstOpenSeen", "false") == "true"
 
     fun markFirstOpenSeen() = setProperty("firstOpenSeen", "true")

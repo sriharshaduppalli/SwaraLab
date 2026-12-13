@@ -325,6 +325,8 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             render = graph.render,
                             projectsDir = graph.projectsDir,
                             onOpen = { id -> nav.navigate(Routes.studio(id)) },
+                            favoriteIds = { graph.appSettings.trendingFavorites() },
+                            onToggleFavorite = { id -> graph.appSettings.toggleTrendingFavorite(id) },
                         )
                         3 -> GuruRoute(
                             onBack = {},
@@ -477,6 +479,8 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             if (active) TakeRecordingService.start(context) else TakeRecordingService.stop(context)
                         }
                     },
+                    initialLyricTextScale = graph.appSettings.lyricTextScale(),
+                    onLyricTextScale = { graph.appSettings.setLyricTextScale(it) },
                     updateVocalSyncOffset = graph.updateVocalSyncOffset,
                     initialSing = initialSing,
                 )
