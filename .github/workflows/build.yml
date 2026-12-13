@@ -26,8 +26,8 @@ jobs:
           java-version: 17
           cache: gradle
 
-      - uses: android-actions/setup-android@v3
-
+      # The ubuntu runners ship the Android SDK with licenses pre-accepted;
+      # AGP auto-installs any missing platform, build-tools, NDK or CMake.
       - name: Unit tests (all modules)
         run: ./gradlew test --stacktrace --console=plain
 

@@ -22,8 +22,6 @@ jobs:
           java-version: 17
           cache: gradle
 
-      - uses: android-actions/setup-android@v3
-
       # The signing keystore never leaves the maintainer's machine
       # (keystore.properties is gitignored), so CI produces an unsigned
       # bundle. Play-ready signed AABs are built locally.
