@@ -22,7 +22,7 @@ jobs:
           java-version: 17
           cache: gradle
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
 
       # The signing keystore never leaves the maintainer's machine
       # (keystore.properties is gitignored), so CI produces an unsigned
