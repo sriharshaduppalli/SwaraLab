@@ -19,3 +19,10 @@ dependencies {
     implementation(libs.coroutines.core)
     testImplementation(libs.junit)
 }
+
+tasks.withType<Test>().configureEach {
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}

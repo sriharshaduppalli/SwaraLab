@@ -4,6 +4,7 @@ import com.swaralab.domain.audio.VocalMixProcessor
 import com.swaralab.domain.model.VocalChain
 import com.swaralab.domain.model.VocalPreset
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
@@ -15,8 +16,11 @@ import kotlin.math.sqrt
 class MixPresetDifferentiationTest {
     @Test
     fun rawSongBouncesDifferAcrossMixChips() {
+        // This is a local mix-analysis tool driven by a large fixture built
+        // under build/mix-compare; it is skipped on machines (and CI) where
+        // that fixture has not been generated.
         val raw = File("C:/Users/sriha/Desktop/Applications/Music_app/SwaraLab/build/mix-compare/raw_48k.wav")
-        assertTrue("Need the decoded raw song at ${raw.absolutePath}", raw.isFile)
+        Assume.assumeTrue("Fixture missing — skipped (generate build/mix-compare/raw_48k.wav locally)", raw.isFile)
         val (leftIn, rightIn, rate) = readStereoWav(raw)
         val mid = FloatArray(min(leftIn.size, rightIn.size)) { i -> (leftIn[i] + rightIn[i]) * 0.5f }
         val outDir = raw.parentFile

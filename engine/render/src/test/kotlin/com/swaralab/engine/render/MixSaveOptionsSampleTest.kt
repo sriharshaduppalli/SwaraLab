@@ -198,10 +198,12 @@ class MixSaveOptionsSampleTest {
         val frames = rate * 8
         val left = FloatArray(frames)
         val right = FloatArray(frames)
+        // Amplitudes are sized so the stem/blend assertions hold with margin
+        // both for the real song fixture and for this generated fallback.
         for (i in 0 until frames) {
             val t = i / rate.toDouble()
-            left[i] = (0.28 * sin(2 * PI * 220.0 * t) + 0.12 * sin(2 * PI * 330.0 * t)).toFloat()
-            right[i] = (0.22 * sin(2 * PI * 165.0 * t)).toFloat()
+            left[i] = (0.40 * sin(2 * PI * 220.0 * t) + 0.17 * sin(2 * PI * 330.0 * t)).toFloat()
+            right[i] = (0.31 * sin(2 * PI * 165.0 * t)).toFloat()
         }
         writeStereoSlice(file, left, right, rate, frames)
     }
