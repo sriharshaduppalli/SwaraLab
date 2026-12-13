@@ -53,6 +53,14 @@ class GymProgressTest {
         assertEquals(2_400L, progress.sustainBestMs)
         assertEquals(9, progress.totalExercises)
         assertEquals(1, progress.streakDays)
+        // Completing a curriculum level counts once, and is idempotent per level.
+        progress = GymProgressBook.completeLevel(progress, 10, level = 1)
+        assertEquals(listOf(1), progress.levelsDone)
+        assertEquals(10, progress.totalExercises)
+        progress = GymProgressBook.completeLevel(progress, 11, level = 1)
+        assertEquals(listOf(1), progress.levelsDone)
+        assertEquals(11, progress.totalExercises)
+        assertEquals(2, progress.streakDays)
         assertTrue(progress.hasAnyActivity)
     }
 

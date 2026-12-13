@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +47,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -53,6 +55,8 @@ import com.swaralab.domain.audio.VocalMetrics
 import com.swaralab.domain.audio.VocalSignalAnalyzer
 import com.swaralab.domain.audio.VoiceGate
 import com.swaralab.domain.audio.VoiceGym
+import com.swaralab.domain.learn.GymCurriculum
+import com.swaralab.domain.learn.GymExercise
 import com.swaralab.domain.learn.GymProgressBook
 import com.swaralab.ui.BoothCanvas
 import com.swaralab.ui.LocalAppCopy
@@ -79,16 +83,6 @@ import kotlinx.coroutines.launch
  * the sargam ladder, and singing on the beat. Runs entirely on the live mic;
  * nothing is recorded, nothing leaves the phone.
  */
-enum class GymExercise(val label: String) {
-    TUNE_SA("Match the Sa"),
-    SARGAM("Sargam Ladder"),
-    BEAT("Sing in Beat"),
-    QUICK_MATCH("Quick Match · 60s"),
-    SLIDE("Sa–Pa–Sa Slide"),
-    HOLD_NOTE("Hold the Note"),
-    BREATH("4·4·4 Breath"),
-}
-
 private data class GymSample(
     val pitchHz: Double,
     val rmsDb: Float,
@@ -348,6 +342,51 @@ fun VoiceGymRoute(
     var sargamLogged by remember(exercise, tonicHz) { mutableStateOf(false) }
     var quickFireWasRunning by remember { mutableStateOf(false) }
     var lastSlideReps by remember(exercise, tonicHz) { mutableStateOf(0) }
+
+    // ---- Structured curriculum (guided riyaaz) ----
+    var guidedIndex by remember { mutableStateOf(-1) }
+    var levelsDone by remember { mutableStateOf(listOf<Int>()) }
+    var curriculumComplete by remember { mutableStateOf(false) }
+    var completedLevelShown by remember { mutableStateOf(0) }
+    var breathDone by remember { mutableStateOf(false) }
+    val stepsDoneThisRun = remember { mutableStateOf(setOf<Int>()) }
+    val currentLevelNum = GymCurriculum.currentLevel(levelsDone.toSet())
+    val levelInfo = GymCurriculum.levelByNumber(currentLevelNum)
+    val plan = remember(currentLevelNum) { GymCurriculum.dailyPlan(currentLevelNum) }
+    val guidedStep = if (guidedIndex in plan.indices) plan[guidedIndex] else null
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        levelsDone = gymProgress?.load()?.levelsDone ?: emptyList()
+    }
+    fun startGuided() {
+        guidedIndex = 0
+        curriculumComplete = false
+        stepsDoneThisRun.value = emptySet()
+        breathDone = false
+        val first = plan.first()
+        exercise = first.exercise
+        first.tonicHz?.let { tonicHz = it }
+        holdTracker.reset(); holdVerdict = null
+        sargamCoach.reset(); sargamStep = null
+        slideCoach.reset(); slideStep = null
+        sustainTracker.reset(); sustainLongest = 0
+        beatOnsets = 0; beatAccuracy = 0f; beatVerdict = null
+        quickFireCoach.reset(); quickFireScore = 0; quickFireStreak = 0
+        quickFireRunning = false; quickFireRemainingMs = 60_000
+        players.stop()
+        if (micGranted) mic.start(context)
+        if (first.exercise == GymExercise.TUNE_SA) {
+            players.playTone(tonicHz)
+            droneOn = true
+        } else {
+            droneOn = false
+        }
+    }
+    fun stopGuided() {
+        guidedIndex = -1
+        curriculumComplete = false
+        stepsDoneThisRun.value = emptySet()
+    }
     androidx.compose.runtime.LaunchedEffect(lastSample) {
         val sample = lastSample ?: return@LaunchedEffect
         when (exercise) {
@@ -404,6 +443,7 @@ fun VoiceGymRoute(
             breathNow = elapsed
             if (VoiceGym.BreathPacer.phaseAt(elapsed).done) {
                 breathStart = -1L
+                breathDone = true
                 break
             }
             delay(100)
@@ -452,6 +492,58 @@ fun VoiceGymRoute(
         }
     }
 
+    // Guided riyaaz: watch each step's pass signal and advance the plan.
+    androidx.compose.runtime.LaunchedEffect(
+        guidedStep, guidedIndex, holdVerdict, sargamStep, slideStep, sustainLongest,
+        beatOnsets, beatAccuracy, quickFireRunning, quickFireScore, breathDone,
+    ) {
+        val step = guidedStep ?: return@LaunchedEffect
+        if (guidedIndex in stepsDoneThisRun.value) return@LaunchedEffect
+        val done = when (step.exercise) {
+            GymExercise.TUNE_SA -> holdVerdict?.passed == true
+            GymExercise.SARGAM -> sargamStep?.done == true
+            GymExercise.BEAT -> beatOnsets >= 8 && beatAccuracy >= 0.7f
+            GymExercise.QUICK_MATCH -> !quickFireRunning && quickFireScore >= 8
+            GymExercise.SLIDE -> (slideStep?.reps ?: 0) >= 2
+            GymExercise.HOLD_NOTE -> sustainLongest >= 6_000L
+            GymExercise.BREATH -> breathDone
+        }
+        if (!done) return@LaunchedEffect
+        stepsDoneThisRun.value = stepsDoneThisRun.value + guidedIndex
+        players.stop()
+        val nextIndex = guidedIndex + 1
+        if (nextIndex < plan.size) {
+            guidedIndex = nextIndex
+            val next = plan[nextIndex]
+            exercise = next.exercise
+            next.tonicHz?.let { tonicHz = it }
+            breathDone = false
+            holdTracker.reset(); holdVerdict = null
+            sargamCoach.reset(); sargamStep = null
+            slideCoach.reset(); slideStep = null
+            sustainTracker.reset(); sustainLongest = 0
+            beatOnsets = 0; beatAccuracy = 0f; beatVerdict = null
+            quickFireCoach.reset(); quickFireScore = 0; quickFireStreak = 0
+            quickFireRunning = false; quickFireRemainingMs = 60_000
+            breathStart = -1
+            players.stop()
+            if (micGranted) mic.start(context)
+            if (next.exercise == GymExercise.TUNE_SA) {
+                players.playTone(tonicHz)
+                droneOn = true
+            } else {
+                droneOn = false
+            }
+        } else {
+            levelsDone = gymProgress?.update {
+                GymProgressBook.completeLevel(it, todayEpochDay, currentLevelNum)
+            }?.levelsDone ?: levelsDone
+            completedLevelShown = currentLevelNum
+            curriculumComplete = true
+            guidedIndex = -1
+        }
+    }
+
     BoothCanvas(intensity = 0.5f, modifier = modifier) {
         Column(
             Modifier
@@ -465,6 +557,135 @@ fun VoiceGymRoute(
                 body = "Beginner-friendly exercises: match a drone to sing in tune, climb the sargam ladder, and lock into the beat. Nothing is recorded — this is your private practice room.",
                 accent = SwaraColors.Gold,
             )
+            // Curriculum ladder: done / current / locked.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                GymCurriculum.levels.forEach { lvl ->
+                    val done = lvl.level in levelsDone
+                    val isCurrent = lvl.level == currentLevelNum && !done
+                    val locked = !GymCurriculum.isLevelUnlocked(lvl.level, levelsDone.toSet())
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = when {
+                            done -> SwaraColors.Teal.copy(alpha = 0.2f)
+                            isCurrent -> SwaraColors.Gold.copy(alpha = 0.22f)
+                            else -> SwaraColors.Card.copy(alpha = 0.6f)
+                        },
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            when {
+                                done -> SwaraColors.Teal.copy(alpha = 0.5f)
+                                isCurrent -> SwaraColors.Gold.copy(alpha = 0.6f)
+                                else -> SwaraColors.Line
+                            },
+                        ),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Column(
+                            Modifier.padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = when {
+                                    done -> "✓ L${lvl.level}"
+                                    locked -> "🔒 L${lvl.level}"
+                                    else -> "L${lvl.level}"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = when {
+                                    done -> SwaraColors.Teal
+                                    isCurrent -> SwaraColors.Gold
+                                    else -> SwaraColors.Muted
+                                },
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = lvl.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SwaraColors.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            // Today's riyaaz plan card.
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = SwaraColors.Card.copy(alpha = 0.9f),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (guidedStep != null) SwaraColors.Gold.copy(alpha = 0.5f) else SwaraColors.Line,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Today's Riyaaz · Level $currentLevelNum — ${levelInfo?.title}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SwaraColors.Ink,
+                    )
+                    Text(
+                        text = levelInfo?.focus ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SwaraColors.Muted,
+                    )
+                    plan.forEachIndexed { i, step ->
+                        val isDone = i < guidedIndex || (guidedIndex == -1 && i in stepsDoneThisRun.value)
+                        val isCurrent = guidedIndex == i
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (isDone) "✓" else if (isCurrent) "→" else "○",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (isDone) SwaraColors.Teal else SwaraColors.Gold,
+                                modifier = Modifier.width(24.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = step.exercise.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = SwaraColors.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = step.targetText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SwaraColors.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = { if (guidedStep != null) stopGuided() else startGuided() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (guidedStep != null) "Stop guided riyaaz" else "Start guided riyaaz")
+                    }
+                }
+            }
+            if (curriculumComplete) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = SwaraColors.Gold.copy(alpha = 0.18f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, SwaraColors.Gold.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Level $completedLevelShown complete! 🎉 Level ${completedLevelShown + 1} is unlocked — keep the streak going!",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SwaraColors.Gold,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+            if (guidedStep == null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -483,7 +704,8 @@ fun VoiceGymRoute(
                     )
                 }
             }
-            if (exercise != GymExercise.BEAT && exercise != GymExercise.BREATH) {
+            }
+            if (guidedStep == null && exercise != GymExercise.BEAT && exercise != GymExercise.BREATH) {
                 Text("Pick your Sa", style = MaterialTheme.typography.titleSmall, color = SwaraColors.Ink)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(

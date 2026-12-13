@@ -20,6 +20,7 @@ data class GymProgress(
     val beatBestAccuracy: Float = 0f,
     val slideBestReps: Int = 0,
     val sustainBestMs: Long = 0,
+    val levelsDone: List<Int> = emptyList(),
 ) {
     val hasAnyActivity: Boolean get() = totalExercises > 0
 }
@@ -61,6 +62,13 @@ object GymProgressBook {
 
     fun withSustain(progress: GymProgress, todayEpochDay: Long, steadyMs: Long): GymProgress =
         record(progress.copy(sustainBestMs = maxOf(progress.sustainBestMs, steadyMs.coerceAtLeast(0L))), todayEpochDay)
+
+    /** Marks a curriculum level completed — idempotent per level. */
+    fun completeLevel(progress: GymProgress, todayEpochDay: Long, level: Int): GymProgress {
+        val already = progress.levelsDone.contains(level)
+        val withLevel = if (already) progress else progress.copy(levelsDone = (progress.levelsDone + level).sorted())
+        return record(withLevel, todayEpochDay)
+    }
 }
 
 /** JSON codec so the file store can live in core/session without new plugins. */
