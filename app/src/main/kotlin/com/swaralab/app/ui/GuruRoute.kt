@@ -14,10 +14,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +55,7 @@ fun GuruRoute(
     var notifyEmail by remember { mutableStateOf(GuruFeed.notifyEmail(context)) }
     var note by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
+    var profileGuru by remember { mutableStateOf<GuruProfile?>(null) }
 
     LaunchedEffect(Unit) {
         refreshing = true
@@ -248,6 +252,10 @@ fun GuruRoute(
                                 onClick = { book(guru) },
                                 modifier = Modifier.weight(1f),
                             ) { Text("Book a class", maxLines = 1) }
+                            OutlinedButton(
+                                onClick = { profileGuru = guru },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("View profile", maxLines = 1) }
                         }
                         Text(
                             text = "Payment goes directly to the teacher · SwaraLab takes no commission",
@@ -261,6 +269,112 @@ fun GuruRoute(
             }
             if (showBack) {
                 OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+            }
+        }
+        profileGuru?.let { guru ->
+            TeacherProfileSheet(
+                guru = guru,
+                onBook = {
+                    profileGuru = null
+                    book(guru)
+                },
+                onDismiss = { profileGuru = null },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TeacherProfileSheet(
+    guru: GuruProfile,
+    onBook: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = SwaraColors.Card.copy(alpha = 0.98f),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = guru.name,
+                style = MaterialTheme.typography.headlineSmall,
+                color = SwaraColors.Ink,
+            )
+            Text(
+                text = guru.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = SwaraColors.Teal,
+            )
+            if (guru.specialty.isNotBlank()) {
+                Text(
+                    text = guru.specialty,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = SwaraColors.Ink,
+                )
+            }
+            Text(
+                text = buildList {
+                    add("${guru.sessionMinutes} min 1-on-1 class")
+                    if (guru.experienceYears > 0) add("${guru.experienceYears} years teaching experience")
+                    if (guru.feeText.isNotBlank()) add("Fee: ${guru.feeText}")
+                }.joinToString("\n"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = SwaraColors.Gold,
+            )
+            if (guru.languagesTaught.isNotEmpty()) {
+                Text(
+                    text = "Teaches: " + guru.languagesTaught.joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SwaraColors.Ink,
+                )
+            }
+            if (guru.languagesSpoken.isNotEmpty()) {
+                Text(
+                    text = "Speaks: " + guru.languagesSpoken.joinToString(", "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SwaraColors.Muted,
+                )
+            }
+            if (guru.bio.isNotBlank()) {
+                Text(
+                    text = guru.bio,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SwaraColors.Muted,
+                )
+            }
+            Text(
+                text = "Verified by the SwaraLab team · booked and paid directly with the teacher · no commission",
+                style = MaterialTheme.typography.labelSmall,
+                color = SwaraColors.Muted,
+            )
+            if (guru.bookingUrl != null) {
+                Button(onClick = onBook, modifier = Modifier.fillMaxWidth()) {
+                    Text("Book a class online", maxLines = 1)
+                }
+            } else if (guru.whatsappNumber != null || guru.contactEmail != null) {
+                Button(onClick = onBook, modifier = Modifier.fillMaxWidth()) {
+                    Text("Book a class", maxLines = 1)
+                }
+            }
+            guru.whatsappNumber?.let { number ->
+                OutlinedButton(
+                    onClick = onBook,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("WhatsApp $number", maxLines = 1) }
+            }
+            guru.contactEmail?.let { email ->
+                OutlinedButton(
+                    onClick = onBook,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Email $email", maxLines = 1) }
             }
         }
     }

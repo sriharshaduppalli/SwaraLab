@@ -16,6 +16,38 @@
       "whatsappNumber": null,
       "contactEmail": null,
       "enabled": false
+    },
+    {
+      "id": "template-hindustani-khayal",
+      "name": "Hindustani Teacher (pending verification)",
+      "title": "Hindustani classical vocal",
+      "specialty": "Hindustani · Khayal · riyaaz and taan practice",
+      "languagesTaught": ["Hindustani"],
+      "languagesSpoken": ["Hindi", "English"],
+      "experienceYears": 10,
+      "sessionMinutes": 45,
+      "feeText": "₹800 / 45 min",
+      "bio": "Template entry — kept disabled until identity, experience and class format are verified by the SwaraLab team.",
+      "bookingUrl": "https://calendly.com/replace-with-real-link",
+      "whatsappNumber": null,
+      "contactEmail": null,
+      "enabled": false
+    },
+    {
+      "id": "template-film-light-classical",
+      "name": "Light Music Teacher (pending verification)",
+      "title": "Film and light-classical vocal",
+      "specialty": "Bhajan · film song · light classical · mic technique",
+      "languagesTaught": ["Hindi film", "Devotional"],
+      "languagesSpoken": ["Hindi", "Marathi", "English"],
+      "experienceYears": 8,
+      "sessionMinutes": 30,
+      "feeText": "₹600 / 30 min",
+      "bio": "Template entry — kept disabled until identity, experience and class format are verified by the SwaraLab team.",
+      "bookingUrl": null,
+      "whatsappNumber": null,
+      "contactEmail": null,
+      "enabled": false
     }
   ]
 }
