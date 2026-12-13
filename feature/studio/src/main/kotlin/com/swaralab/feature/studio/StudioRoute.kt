@@ -737,6 +737,8 @@ fun StudioRoute(
             },
             onPickTrack = { pickBacking() },
             onRequestPermission = { recordPermissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
+            punchStartMs = state.punchStartMs,
+            onRetakeLine = { start, end -> viewModel.retakeLine(start, end) },
             modifier = Modifier.weight(1f),
             videoSlot = if (state.kind == SessionKind.VIDEO) {
                 {

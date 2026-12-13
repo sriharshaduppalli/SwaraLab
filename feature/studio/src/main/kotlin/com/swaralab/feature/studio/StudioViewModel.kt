@@ -1028,6 +1028,20 @@ class StudioViewModel(
         uiState.value = uiState.value?.copy(punchStartMs = 0L, punchEndMs = 0L)
     }
 
+    /** From the review report: re-sing just one lyric line. Sets the punch window and re-arms. */
+    fun retakeLine(startMs: Long, endMs: Long) {
+        viewModelScope.launch {
+            pendingKeepState.value = null
+            punchStartMs = startMs.coerceAtLeast(0L)
+            punchEndMs = endMs.coerceAtLeast(punchStartMs + 250L)
+            punchAutoStopped = false
+            audio.seekTake(punchStartMs)
+            audio.recover()
+            stageNote = "Line punch-in set ${formatDuration(punchStartMs)}–${formatDuration(punchEndMs)}. Tap Sing to re-sing just that line."
+            uiState.value = uiState.value?.copy(punchStartMs = punchStartMs, punchEndMs = punchEndMs, stageNote = stageNote)
+        }
+    }
+
     fun checkPunchEnd(positionMs: Long) {
         if (punchAutoStopped) return
         if (punchEndMs <= punchStartMs) return

@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -69,6 +71,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.swaralab.domain.audio.LiveMonitorEffect
@@ -123,6 +126,8 @@ fun StageTakeScreen(
     onBack: () -> Unit,
     onPickTrack: () -> Unit,
     onRequestPermission: () -> Unit,
+    punchStartMs: Long = 0L,
+    onRetakeLine: (startMs: Long, endMs: Long) -> Unit = { _, _ -> },
     livePitch: PitchSample? = null,
     keyShiftSemitones: Int = 0,
     playbackRate: Float = 1f,
@@ -193,7 +198,7 @@ fun StageTakeScreen(
             onEffectChange = onEffectChange,
             modifier = modifier,
         )
-        is StageTakeState.Review -> ReviewStage(state, onSave, onShare, onRetry, modifier)
+        is StageTakeState.Review -> ReviewStage(state, punchStartMs, onRetakeLine, onSave, onShare, onRetry, modifier)
         is StageTakeState.Error -> ErrorStage(state.message, error, onRetry, onBack, onPickTrack, onRequestPermission, modifier)
     }
 }
@@ -673,6 +678,8 @@ private fun ScoreBar(label: String, value: Float) {
 @Composable
 private fun ReviewStage(
     state: StageTakeState.Review,
+    punchStartMs: Long,
+    onRetakeLine: (startMs: Long, endMs: Long) -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
     onRetry: () -> Unit,
@@ -757,6 +764,71 @@ private fun ReviewStage(
                             color = SwaraColors.Muted,
                             style = MaterialTheme.typography.bodySmall,
                         )
+                    }
+                }
+            }
+            if (detailed.lines.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "Line report",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SwaraColors.Ink,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Tap a weak line to re-sing just that part.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SwaraColors.Muted,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                detailed.lines.forEach { line ->
+                    val absoluteStart = punchStartMs + line.startMs
+                    val absoluteEnd = punchStartMs + line.endMs
+                    val tappable = line.startMs >= 0L && absoluteEnd > absoluteStart
+                    val (label, tint) = when {
+                        line.overall >= 85f -> "Good" to SwaraColors.Teal
+                        line.overall >= 65f -> "OK" to SwaraColors.Gold
+                        else -> "Re-sing" to SwaraColors.Rose
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SwaraColors.Card.copy(alpha = 0.7f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, SwaraColors.Line),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .let { if (tappable) it.clickable { onRetakeLine(absoluteStart, absoluteEnd) } else it },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${line.lineIndex + 1}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SwaraColors.Muted,
+                            )
+                            Text(
+                                text = line.text.ifBlank { "—" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SwaraColors.Ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tint,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "${line.overall.toInt()}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SwaraColors.Muted,
+                            )
+                        }
                     }
                 }
             }

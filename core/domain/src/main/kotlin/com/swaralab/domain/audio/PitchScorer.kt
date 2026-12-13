@@ -30,6 +30,18 @@ data class DetailedScore(
     val timing: Float,
     val stability: Float,
     val sections: List<SectionScore> = emptyList(),
+    val lines: List<LineScore> = emptyList(),
+)
+
+/** Score of one timed lyric line. startMs/endMs are relative to the take start. */
+data class LineScore(
+    val lineIndex: Int,
+    val text: String,
+    val startMs: Long,
+    val endMs: Long,
+    val pitch: Float,
+    val voicedRatio: Float,
+    val overall: Float,
 )
 
 /**
@@ -61,6 +73,7 @@ object PitchScorer {
             timing = timing,
             stability = stability,
             sections = sectionScores(contour, lyrics, punchStartMs, hopMs),
+            lines = lineScores(contour, lyrics, punchStartMs, hopMs),
         )
     }
 
@@ -159,6 +172,75 @@ object PitchScorer {
             part += 1
         }
         return out
+    }
+
+    /**
+     * Per-lyric-line scores for takes with timed lyrics (LRC). Each timed line is
+     * scored over its own window (padded ±150 ms). Untimed lines are skipped.
+     * Windows are relative to the take start; add punchStartMs for timeline time.
+     */
+    fun lineScores(
+        samples: List<PitchSample>,
+        lyrics: List<LyricLine>,
+        punchStartMs: Long = 0L,
+        hopMs: Int = 30,
+    ): List<LineScore> {
+        if (samples.isEmpty()) return emptyList()
+        val timed = lyrics.withIndex().filter { it.value.startMs != null }
+        if (timed.isEmpty()) return emptyList()
+        val padMs = 150L
+        val out = ArrayList<LineScore>(timed.size)
+        for (pos in timed.indices) {
+            val index = timed[pos].index
+            val line = timed[pos].value
+            val lineStartAbs = line.startMs ?: 0L
+            val nextStart = timed.getOrNull(pos + 1)?.value?.startMs
+            val rawEnd = line.endMs ?: nextStart ?: (lineStartAbs + 4_000L)
+            val start = (lineStartAbs - punchStartMs - padMs).coerceAtLeast(0L)
+            val end = ((rawEnd - punchStartMs) + padMs).coerceAtLeast(start + hopMs)
+            val slice = samples.filter { it.timestampMs in start until end }
+            val pitch = pitchAccuracy(slice)
+            val voicedRatio = if (slice.isEmpty()) {
+                0f
+            } else {
+                slice.count { it.frequencyHz > 70f && it.confidence > 0.55f }.toFloat() / slice.size
+            }
+            val overall = if (slice.isEmpty()) {
+                0f
+            } else {
+                (pitch * 0.85f + voicedRatio * 100f * 0.15f).coerceIn(0f, 100f)
+            }
+            out += LineScore(
+                lineIndex = index,
+                text = line.text,
+                startMs = lineStartAbs - punchStartMs,
+                endMs = rawEnd - punchStartMs,
+                pitch = pitch,
+                voicedRatio = voicedRatio,
+                overall = overall,
+            )
+        }
+        return out
+    }
+
+    /** Same scoring pipeline as [detailed], but from pre-computed contour samples (test and caller seam). */
+    fun detailedFromSamples(
+        samples: List<PitchSample>,
+        lyrics: List<LyricLine> = emptyList(),
+        punchStartMs: Long = 0L,
+        hopMs: Int = 30,
+    ): DetailedScore {
+        val pitch = pitchAccuracy(samples)
+        val stability = stabilityFromSamples(samples)
+        val timing = timingFromSamples(samples, lyrics, punchStartMs)
+        return DetailedScore(
+            overall = (pitch * 0.4f + stability * 0.3f + timing * 0.3f).coerceIn(0f, 100f),
+            pitchAccuracy = pitch,
+            timing = timing,
+            stability = stability,
+            sections = sectionScores(samples, lyrics, punchStartMs, hopMs),
+            lines = lineScores(samples, lyrics, punchStartMs, hopMs),
+        )
     }
 
     fun stabilityScore(pitches: List<Float>): Float {
