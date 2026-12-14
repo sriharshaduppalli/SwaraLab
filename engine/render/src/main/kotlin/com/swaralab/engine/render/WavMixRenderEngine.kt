@@ -126,6 +126,11 @@ class WavMixRenderEngine(
                     val fileName = "$safeTitle-lyric-card.mp4"
                     val relativePath = SessionLayout.exportFile(fileName)
                     val outFile = File(sessionFolder, relativePath).also { it.parentFile?.mkdirs() }
+                    // Remove audio sidecars left behind by earlier failed attempts.
+                    File(sessionFolder, SessionLayout.EXPORTS).listFiles().orEmpty()
+                        .filter { it.isFile && it.name == "${outFile.nameWithoutExtension}-audio.m4a" }
+                        .forEach { runCatching { it.delete() } }
+                    var lyricError: String? = null
                     if (LyricVideoRenderer.writeMp4(
                             outFile = outFile,
                             document = document,
@@ -134,6 +139,7 @@ class WavMixRenderEngine(
                             sampleRate = targetSampleRate,
                             clipOffsetMs = request.clipStartMs.coerceAtLeast(0L),
                             score = bestTakeScore(sessionFolder),
+                            onError = { lyricError = it },
                         )
                     ) {
                         ExportResult.Written(
@@ -142,7 +148,9 @@ class WavMixRenderEngine(
                             videoRelativePath = relativePath,
                         )
                     } else {
-                        ExportResult.Waiting("Could not render the lyric card on this device.")
+                        ExportResult.Waiting(
+                            lyricError ?: "Could not render the lyric card on this device.",
+                        )
                     }
                 }
                 ExportKind.MIX -> {
