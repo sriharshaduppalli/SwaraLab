@@ -302,8 +302,23 @@ class PublishViewModel(
         playCurrentPreview()
     }
 
+    /** The booth's Play/Stop button: stop must be instant, never wait on a re-render. */
+    fun togglePreviewPlayback() {
+        if (audio.state.value.playingRelativePath != null) {
+            // Invalidate any preview render still in flight so a finished
+            // render cannot start playback the user just stopped.
+            previewGeneration.incrementAndGet()
+            audio.stopPlayback()
+            return
+        }
+        playCurrentPreview()
+    }
+
+    private val previewGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+
     fun playCurrentPreview(maxDurationMs: Long = 0L) {
         viewModelScope.launch {
+            val generation = previewGeneration.incrementAndGet()
             val snap = uiState.value ?: return@launch
             sliderSaveJob?.cancel()
             flushSlidersToDisk()
@@ -325,7 +340,8 @@ class PublishViewModel(
                     publish = document.publish.withTarget(snap.target),
                 )
                 val preview = render.preview(aimed, maxDurationMs)
-                if (preview != null) {
+                // A Stop (or a newer preview request) invalidates this render.
+                if (preview != null && previewGeneration.get() == generation) {
                     audio.playPcm(sessionId, preview.left, preview.right, preview.sampleRate, loop = false)
                     val lufs = aimed.publish.loudnessLufs.toInt()
                     val peak = aimed.publish.truePeakDbtp
@@ -516,6 +532,11 @@ class PublishViewModel(
 
     fun togglePlayExport() {
         val path = exportedRelativePath ?: return
+        if (audio.state.value.playingRelativePath == path) {
+            // Instant stop — do not reload/decode the file just to stop it.
+            audio.stopPlayback()
+            return
+        }
         viewModelScope.launch {
             audio.playClip(sessionId, path)
         }
@@ -868,7 +889,7 @@ fun PublishRoute(
                         label = { Text("Mix") },
                     )
                     OutlinedButton(
-                        onClick = viewModel::playCurrentPreview,
+                        onClick = viewModel::togglePreviewPlayback,
                         enabled = !state.busy,
                         modifier = Modifier.weight(1f),
                     ) {
