@@ -115,6 +115,33 @@ class TrendingLoopsTest {
         }
     }
 
+    @Test
+    fun classicPreviewIsAShortExcerptAndValidatedCachesAreTrusted() {
+        val dir = Files.createTempDirectory("trending-preview-cap").toFile()
+        try {
+            val song = TrendingLoops.catalog.first { it.classicId != null }
+            val full = File(dir, "full.wav")
+            val excerpt = File(dir, "excerpt.wav")
+            assertTrue("full classic should render", TrendingLoops.render(song, full))
+            assertTrue("preview excerpt should render", TrendingLoops.renderPreview(song, excerpt))
+
+            val fullBeats = TrendingLoops.classicById(song.classicId!!)!!
+                .let { TrendingLoops.classicTotalBeats(it) }
+            if (fullBeats > TrendingLoops.PREVIEW_MAX_BEATS) {
+                assertTrue(
+                    "preview must be much shorter than the full classic, full=${full.length()} excerpt=${excerpt.length()}",
+                    excerpt.length() < full.length() / 2,
+                )
+            }
+            // Excerpt is a valid 48 kHz stereo PCM16 cache the route can reuse.
+            assertTrue("preview cache must validate", TrendingLoops.isPreviewCacheValid(excerpt))
+            excerpt.writeBytes("not a wav".toByteArray())
+            assertTrue("garbage must not validate", !TrendingLoops.isPreviewCacheValid(excerpt))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun rmsOfFirstQuarterSecond(file: File): Double {
         val bytes = file.readBytes()
         val pcm = ByteBuffer.wrap(bytes, 44, bytes.size - 44).order(ByteOrder.LITTLE_ENDIAN)

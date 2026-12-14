@@ -106,6 +106,40 @@ object TrendingLoops {
         else renderLoop(song, outFile, fadeEdges)
     }
 
+    /** Beats rendered in a preview excerpt so the teaser starts fast. */
+    const val PREVIEW_MAX_BEATS = 24.0
+
+    /** Renders a short, representative preview excerpt (classics are capped; loops play whole). */
+    fun renderPreview(song: TrendingSong, outFile: File): Boolean {
+        val classic = song.classicId?.let { classicById(it) }
+        return if (classic != null) {
+            renderClassic(song, classic, outFile, fadeEdges = false, maxBeats = PREVIEW_MAX_BEATS)
+        } else {
+            renderLoop(song, outFile, fadeEdges = false)
+        }
+    }
+
+    /** Guards against stale preview caches written by older builds: must be 48 kHz stereo PCM16. */
+    fun isPreviewCacheValid(file: File): Boolean = runCatching {
+        if (!file.isFile || file.length() <= 44L) return false
+        val head = ByteArray(44)
+        file.inputStream().use { input ->
+            var read = 0
+            while (read < 44) {
+                val n = input.read(head, read, 44 - read)
+                if (n < 0) return false
+                read += n
+            }
+        }
+        val bb = java.nio.ByteBuffer.wrap(head).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        String(head, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(head, 8, 4, Charsets.US_ASCII) == "WAVE" &&
+            bb.getShort(20).toInt() == 1 &&
+            bb.getShort(22).toInt() == 2 &&
+            bb.getInt(24) == 48_000 &&
+            bb.getShort(34).toInt() == 16
+    }.getOrDefault(false)
+
     fun lrcFor(song: TrendingSong): String? {
         val classic = song.classicId?.let { classicById(it) } ?: return song.lyricsLrc
         return classicToLrc(song, classic)
@@ -279,10 +313,13 @@ object TrendingLoops {
         classic: ClassicSong,
         outFile: File,
         fadeEdges: Boolean,
+        maxBeats: Double = Double.POSITIVE_INFINITY,
     ): Boolean = runCatching {
         val rate = 48_000
         val beatSec = 60.0 / song.tempoBpm.coerceAtLeast(30)
-        val total = (classicTotalBeats(classic) * beatSec * rate).toInt().coerceAtLeast(rate)
+        val capped = maxBeats < classicTotalBeats(classic)
+        val totalBeatsRendered = min(classicTotalBeats(classic), maxBeats)
+        val total = (totalBeatsRendered * beatSec * rate).toInt().coerceAtLeast(rate)
         val tonic = tonicHz(song.keyName)
         val scale = scaleFor(classic.raga)
         val left = FloatArray(total)
@@ -308,7 +345,7 @@ object TrendingLoops {
             var b = classic.introBeats.toDouble()
             classic.phrases.forEach { phrase -> add(b); b += phrase.notes.sumOf { it.beats } }
         }
-        val totalBeats = classicTotalBeats(classic).toInt()
+        val totalBeats = totalBeatsRendered.toInt()
         for (beat in 0 until totalBeats) {
             val startSample = (beat * beatSec * rate).toInt()
             val tickSamples = (0.055 * rate).toInt()
@@ -327,11 +364,12 @@ object TrendingLoops {
 
         // Composition melody: each phrase walks the raga with real note lengths.
         var beatCursor = classic.introBeats.toDouble()
-        classic.phrases.forEach { phrase ->
-            phrase.notes.forEach { note ->
+        classicLoop@ for (phrase in classic.phrases) {
+            for (note in phrase.notes) {
+                if (beatCursor >= maxBeats) break@classicLoop
                 if (note.degree < 0) {
                     beatCursor += note.beats
-                    return@forEach
+                    continue
                 }
                 val semis = scale[note.degree % scale.size] + 12 * (note.degree / scale.size)
                 val hz = tonic * 2.0 * 2.0.pow(semis / 12.0)
@@ -360,9 +398,11 @@ object TrendingLoops {
         }
         val gain = (0.70f / peak).coerceIn(0.2f, 2.4f)
         val fadeSamples = (0.30 * rate).toInt()
+        // An excerpt cut mid-phrase needs a gentle tail even in loop previews.
+        val applyFades = fadeEdges || capped
         for (i in 0 until total) {
             var g = gain
-            if (fadeEdges) {
+            if (applyFades) {
                 if (i < fadeSamples) g *= i.toFloat() / fadeSamples
                 val tail = total - 1 - i
                 if (tail < fadeSamples) g *= tail.toFloat() / fadeSamples

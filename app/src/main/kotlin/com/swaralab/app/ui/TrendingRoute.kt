@@ -85,6 +85,7 @@ fun TrendingRoute(
     var feedVersion by remember { mutableStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
     var previewId by remember { mutableStateOf<String?>(null) }
+    var preparingPreviewId by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var favOnly by remember { mutableStateOf(false) }
     var favorites by remember { mutableStateOf(favoriteIds()) }
@@ -96,39 +97,76 @@ fun TrendingRoute(
     }
 
     fun stopPreview() {
+        runCatching { preview.setOnPreparedListener(null) }
+        runCatching { preview.setOnErrorListener(null) }
         runCatching { preview.stop() }
         runCatching { preview.reset() }
         previewId = null
     }
 
     fun togglePreview(song: TrendingSong) {
-        if (preparingId != null) return
+        if (preparingId != null || preparingPreviewId != null) return
         if (previewId == song.id) {
             stopPreview()
             return
         }
         stopPreview()
-        // Render a fade-free variant so the loop seam has no volume dip; the
-        // downbeat accent at the loop start masks the join.
-        val cache = File(context.cacheDir, "trending-preview-${song.id}.wav")
-        if (!cache.isFile || cache.length() <= 44L) {
-            if (!TrendingLoops.render(song, cache, fadeEdges = false)) {
-                note = "Preview could not be created on this device."
-                return
-            }
-        }
-        val started = runCatching {
-            preview.reset()
-            preview.setDataSource(cache.absolutePath)
-            preview.isLooping = true
-            preview.prepare()
-            preview.start()
-            true
-        }.getOrDefault(false)
-        if (started) {
+        if (song.isRemote) {
+            // Real recordings stream straight from their open-license source.
+            val url = song.audioUrl ?: return
             previewId = song.id
-        } else {
-            note = "Preview could not play on this device."
+            val started = runCatching {
+                preview.reset()
+                preview.setDataSource(url)
+                preview.isLooping = true
+                preview.setOnPreparedListener { player -> runCatching { player.start() } }
+                preview.setOnErrorListener { _, what, extra ->
+                    scope.launch {
+                        note = "Could not stream this preview. Check your internet."
+                        stopPreview()
+                    }
+                    true
+                }
+                preview.prepareAsync()
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                stopPreview()
+                note = "Could not stream this preview. Check your internet."
+            }
+            return
+        }
+        // Synth loops and classics render off the main thread so the tap
+        // responds instantly; the cached WAV must match the current format.
+        preparingPreviewId = song.id
+        val cache = File(context.cacheDir, "trending-preview-v3-${song.id}.wav")
+        scope.launch {
+            val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                if (TrendingLoops.isPreviewCacheValid(cache)) true
+                else {
+                    runCatching { cache.delete() }
+                    TrendingLoops.renderPreview(song, cache)
+                }
+            }
+            if (preparingPreviewId != song.id) return@launch // user moved on
+            preparingPreviewId = null
+            if (!rendered) {
+                note = "Preview could not be created on this device."
+                return@launch
+            }
+            val started = runCatching {
+                preview.reset()
+                preview.setDataSource(cache.absolutePath)
+                preview.isLooping = true
+                preview.prepare()
+                preview.start()
+                true
+            }.getOrDefault(false)
+            if (started) {
+                previewId = song.id
+            } else {
+                note = "Preview could not play on this device."
+            }
         }
     }
 
@@ -166,7 +204,7 @@ fun TrendingRoute(
     }
 
     fun sing(song: TrendingSong, instrumental: Boolean = false) {
-        if (preparingId != null) return
+        if (preparingId != null || preparingPreviewId != null) return
         preparingId = song.id
         stopPreview()
         progress = if (song.isRemote) 0.02f else -1f
@@ -312,6 +350,7 @@ fun TrendingRoute(
                         enabled = preparingId == null,
                         singLabel = copy.sing,
                         previewing = previewId == song.id,
+                        preparing = preparingPreviewId == song.id,
                         favorite = song.id in favorites,
                         onFavorite = {
                             favorites = if (song.id in favorites) favorites - song.id else favorites + song.id
@@ -349,6 +388,7 @@ fun TrendingRoute(
                     enabled = preparingId == null,
                     singLabel = copy.sing,
                     previewing = previewId == song.id,
+                    preparing = preparingPreviewId == song.id,
                     favorite = song.id in favorites,
                     onFavorite = {
                         favorites = if (song.id in favorites) favorites - song.id else favorites + song.id
@@ -376,6 +416,7 @@ private fun ColumnScope.SongCard(
     enabled: Boolean,
     singLabel: String,
     previewing: Boolean = false,
+    preparing: Boolean = false,
     favorite: Boolean = false,
     onFavorite: () -> Unit = {},
     onPreview: (() -> Unit)? = null,
@@ -451,14 +492,19 @@ private fun ColumnScope.SongCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (onPreview != null && !song.isRemote) {
+                    if (onPreview != null) {
                         androidx.compose.material3.TextButton(
                             onClick = onPreview,
                             enabled = enabled,
                             modifier = Modifier.padding(top = 2.dp),
                         ) {
                             Text(
-                                if (previewing) "■ Stop preview" else "▶ Preview the loop",
+                                when {
+                                    previewing -> "■ Stop preview"
+                                    preparing -> "… preparing"
+                                    song.isRemote -> "▶ Hear the recording"
+                                    else -> "▶ Preview the loop"
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
