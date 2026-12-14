@@ -893,8 +893,9 @@ fun PublishRoute(
                     val mime = when {
                         state.exportedMime.isNotBlank() -> state.exportedMime
                         state.hasCameraVideo -> "video/mp4"
-                        state.target == PublishTarget.WHATSAPP ||
-                            state.target == PublishTarget.MASTER -> "audio/wav"
+                        // WhatsApp shares the compact AAC, MASTER shares the WAV master.
+                        state.target == PublishTarget.WHATSAPP -> "audio/mp4"
+                        state.target == PublishTarget.MASTER -> "audio/wav"
                         else -> "video/mp4"
                     }
                     PreferredShare.installed(context, mime)

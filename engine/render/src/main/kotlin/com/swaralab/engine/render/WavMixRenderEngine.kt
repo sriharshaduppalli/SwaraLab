@@ -9,6 +9,7 @@ import com.swaralab.domain.audio.WavPcm
 import com.swaralab.domain.audio.VocalMixProcessor
 import com.swaralab.domain.layout.SessionLayout
 import com.swaralab.domain.model.ClipState
+import com.swaralab.domain.model.PublishTarget
 import com.swaralab.domain.model.SessionDocument
 import com.swaralab.domain.model.TrackRole
 import com.swaralab.domain.port.ExportKind
@@ -92,7 +93,9 @@ class WavMixRenderEngine(
                     val fileName = "$safeTitle-${request.target.name.lowercase()}.m4a"
                     val relativePath = SessionLayout.exportFile(fileName)
                     val outFile = File(sessionFolder, relativePath).also { it.parentFile?.mkdirs() }
-                    if (CompactAudioEncoder.writeAacM4a(outFile, targetSampleRate, stereo.left, stereo.right)) {
+                    // WhatsApp has a hard share limit; keep the compact file under it.
+                    val sizeCap = if (request.target == PublishTarget.WHATSAPP) 15_000_000L else null
+                    if (CompactAudioEncoder.writeAacM4a(outFile, targetSampleRate, stereo.left, stereo.right, maxBytes = sizeCap)) {
                         ExportResult.Written(relativePath = relativePath, durationMs = durationMs)
                     } else {
                         ExportResult.Waiting("Could not encode compact audio on this device.")

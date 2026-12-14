@@ -20,6 +20,7 @@ object CompactAudioEncoder {
         sampleRate: Int,
         left: FloatArray,
         right: FloatArray? = null,
+        maxBytes: Long? = null,
     ): Boolean = runCatching {
         if (left.isEmpty()) return false
         outFile.parentFile?.mkdirs()
@@ -28,9 +29,18 @@ object CompactAudioEncoder {
         val channels = if (stereo) 2 else 1
         val frames = if (stereo) min(left.size, right!!.size) else left.size
 
+        // Default bitrates keep quality high; when a share-size cap is given
+        // (WhatsApp), shrink the bitrate so the file fits instead of sharing
+        // an oversized file or re-encoding at the same size for nothing.
+        var bitrate = if (stereo) 192_000 else 128_000
+        if (maxBytes != null && frames > 0) {
+            val seconds = frames.toDouble() / sampleRate
+            val allowed = ((maxBytes * 8L * 0.92) / seconds).toInt()
+            bitrate = min(bitrate, max(48_000, allowed))
+        }
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            setInteger(MediaFormat.KEY_BIT_RATE, if (stereo) 192_000 else 128_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32_768)
         }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)

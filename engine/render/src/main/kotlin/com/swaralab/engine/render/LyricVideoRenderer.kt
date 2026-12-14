@@ -9,6 +9,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import com.swaralab.domain.model.FrameFormat
 import com.swaralab.domain.model.SafeFrames
 import com.swaralab.domain.model.SessionDocument
 import java.io.File
@@ -99,6 +100,16 @@ object LyricVideoRenderer {
                 return@runCatching false
             }
 
+            // The card follows the session's frame format: 9:16 vertical by
+            // default, 1:1 for Square targets, 16:9 for Wide targets.
+            val frameW: Int
+            val frameH: Int
+            when (document.publish.frame) {
+                FrameFormat.SQUARE -> { frameW = WIDTH; frameH = WIDTH }
+                FrameFormat.LANDSCAPE -> { frameW = HEIGHT; frameH = WIDTH }
+                FrameFormat.VERTICAL -> { frameW = WIDTH; frameH = HEIGHT }
+            }
+
             var encoder: MediaCodec? = null
             var muxer: MediaMuxer? = null
             var bitmap: Bitmap? = null
@@ -109,7 +120,7 @@ object LyricVideoRenderer {
                 val codec = runCatching { MediaCodec.createByCodecName(plan.name) }
                     .getOrElse { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }
                 encoder = codec
-                val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, WIDTH, HEIGHT).apply {
+                val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, frameW, frameH).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, plan.colorFormat)
                     setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
                     setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
@@ -128,11 +139,11 @@ object LyricVideoRenderer {
                 var outputDone = false
                 var idlePolls = 0
                 val startedNs = System.nanoTime()
-                val frameBitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+                val frameBitmap = Bitmap.createBitmap(frameW, frameH, Bitmap.Config.ARGB_8888)
                 bitmap = frameBitmap
                 val canvas = Canvas(frameBitmap)
-                val pixels = IntArray(WIDTH * HEIGHT)
-                val yuv = ByteArray(WIDTH * HEIGHT * 3 / 2)
+                val pixels = IntArray(frameW * frameH)
+                val yuv = ByteArray(frameW * frameH * 3 / 2)
                 val samplesPerVideoFrame = (sampleRate / FPS).coerceAtLeast(1)
 
                 while (!outputDone) {
@@ -161,6 +172,8 @@ object LyricVideoRenderer {
                                     sampleStart = sampleStart,
                                     sampleEnd = sampleEnd,
                                     score = score,
+                                    frameW = frameW,
+                                    frameH = frameH,
                                 )
                                 rgbToYuv(frameBitmap, pixels, yuv, plan.semiPlanar)
                                 val inBuf = codec.getInputBuffer(inIndex)
@@ -246,15 +259,19 @@ object LyricVideoRenderer {
         sampleStart: Int,
         sampleEnd: Int,
         score: Float? = null,
+        frameW: Int = WIDTH,
+        frameH: Int = HEIGHT,
     ) {
         canvas.drawColor(0xFF0E1520.toInt())
         val insets = SafeFrames.forTarget(document.publish.target)
-        val scaleX = WIDTH / SafeFrames.MASTER_WIDTH.toFloat()
-        val scaleY = HEIGHT / SafeFrames.MASTER_HEIGHT.toFloat()
+        // Safe-frame insets are defined in master-pixel space (1080x1920);
+        // scale them into the actual card frame.
+        val scaleX = frameW / SafeFrames.MASTER_WIDTH.toFloat()
+        val scaleY = frameH / SafeFrames.MASTER_HEIGHT.toFloat()
         val leftInset = insets.left * scaleX
         val topInset = insets.top * scaleY
-        val rightInset = WIDTH - insets.right * scaleX
-        val bottomInset = HEIGHT - insets.bottom * scaleY
+        val rightInset = frameW - insets.right * scaleX
+        val bottomInset = frameH - insets.bottom * scaleY
 
         val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0x33F4C430
@@ -314,13 +331,14 @@ object LyricVideoRenderer {
             sumSq += m * m
         }
         val rms = kotlin.math.sqrt(sumSq / count).toFloat().coerceIn(0f, 1f)
-        val centerX = WIDTH / 2f
-        val centerY = HEIGHT * 0.40f
+        val centerX = frameW / 2f
+        val centerY = frameH * 0.40f
         val pulse = 0.16f + rms * 0.22f + 0.03f * kotlin.math.sin(timeMs / 180.0).toFloat()
+        val shortSide = min(frameW, frameH).toFloat()
         val outerGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x2626A69A }
         val innerGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x4826A69A }
-        canvas.drawCircle(centerX, centerY, WIDTH * (pulse + 0.07f), outerGlow)
-        canvas.drawCircle(centerX, centerY, WIDTH * pulse, innerGlow)
+        canvas.drawCircle(centerX, centerY, shortSide * (pulse + 0.07f), outerGlow)
+        canvas.drawCircle(centerX, centerY, shortSide * pulse, innerGlow)
 
         val bars = 24
         val barAreaWidth = (rightInset - leftInset - 120f).coerceAtLeast(240f)
