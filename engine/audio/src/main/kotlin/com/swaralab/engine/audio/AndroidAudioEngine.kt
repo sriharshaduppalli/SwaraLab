@@ -342,9 +342,18 @@ class AndroidAudioEngine(
                 )
             }
             countInJob = scope.launch {
+                val file = backingFileFor(request, sessionId)
                 val bedJob = async { loadBackingBed(request, sessionId, sampleRate) }
+                val playerJob = async {
+                    val streamFile = file ?: return@async null
+                    if (!shouldStreamBacking(streamFile, request)) return@async null
+                    prepareStreamingPlayer(streamFile, request)
+                }
                 for (beat in countInBeats downTo 1) {
-                    if (!isActive) return@launch
+                    if (!isActive) {
+                        playerJob.await()?.let { runCatching { it.release() } }
+                        return@launch
+                    }
                     states.update { state ->
                         state.copy(
                             status = EngineStatus.COUNTING,
@@ -360,9 +369,12 @@ class AndroidAudioEngine(
                         emitError(mapOpenError(err))
                         null
                     }
+                    val bed = bedJob.await()
+                    val prepared = playerJob.await()
                     if (opened != null) {
-                        beginCapture(opened, active, request, bedJob.await())
+                        beginCapture(opened, active, request, bed, prepared)
                     } else {
+                        runCatching { prepared?.release() }
                         activeTake = null
                         emitError(AudioEngineError.DeviceBusy)
                         states.update {
@@ -375,24 +387,35 @@ class AndroidAudioEngine(
                             )
                         }
                     }
+                } else {
+                    playerJob.await()?.let { runCatching { it.release() } }
                 }
             }
             return@withLock TakeControl.Started(takeId)
         }
 
-        // Decode the bed while the mic stream opens — sequential load used to
-        // stall Sing start on imported MP3/M4A files (full-song PCM decode).
+        // Bed decode / MediaPlayer prepare run while the mic opens so Sing
+        // starts with music already buffered — no late-join hitch.
+        val file = backingFileFor(request, sessionId)
         val bedJob = async { loadBackingBed(request, sessionId, sampleRate) }
+        val playerJob = async {
+            val streamFile = file ?: return@async null
+            if (!shouldStreamBacking(streamFile, request)) return@async null
+            prepareStreamingPlayer(streamFile, request)
+        }
         val capture = runCatching { openCapture(sampleRate, request) }.getOrElse { err ->
             emitError(mapOpenError(err))
             null
-        } ?: run {
+        }
+        if (capture == null) {
             bedJob.cancel()
+            val prepared = runCatching { playerJob.await() }.getOrNull()
+            runCatching { prepared?.release() }
             activeTake = null
             emitError(AudioEngineError.DeviceBusy)
             return@withLock TakeControl.TransportUnavailable
         }
-        beginCapture(capture, active, request, bedJob.await())
+        beginCapture(capture, active, request, bedJob.await(), playerJob.await())
         TakeControl.Started(takeId)
         }
     }
@@ -487,6 +510,9 @@ class AndroidAudioEngine(
     override fun setTrackGain(gain: Float) {
         liveChain = liveChain.copy(trackGain = gain.coerceIn(0f, 2f))
         pushMonitor()
+        // Streamed imports play on MediaPlayer — keep its level in sync with the desk.
+        val streamGain = liveChain.trackGain.coerceIn(0f, 1f)
+        runCatching { mediaPlayer?.setVolume(streamGain, streamGain) }
         states.update { it.copy(trackGain = liveChain.trackGain) }
     }
 
@@ -506,6 +532,8 @@ class AndroidAudioEngine(
     override fun applyVocalChainMonitor(chain: VocalChain, voiceGain: Float, trackGain: Float) {
         liveChain = LiveMonitorChain.fromVocalChain(chain, voiceGain, trackGain)
         pushMonitor()
+        val streamGain = liveChain.trackGain.coerceIn(0f, 1f)
+        runCatching { mediaPlayer?.setVolume(streamGain, streamGain) }
         OboeMic.setEffect(3, floatArrayOf(liveChain.eqLow, liveChain.eqMid, liveChain.eqHigh))
         if (liveChain.gate > 0.01f) {
             OboeMic.setEffect(4, floatArrayOf(liveChain.gate))
@@ -539,14 +567,26 @@ class AndroidAudioEngine(
         return trackProcessor.process(File(originalAbsolutePath), output, config, onProgress)
     }
 
+    private val streamedBackingExt = setOf("mp3", "m4a", "aac", "ogg", "flac", "opus", "3gp", "wma")
+
+    /**
+     * Imported phone songs (MP3/M4A/…) must stream. Decoding them into the Oboe
+     * PCM bed caused GC pauses and LowLatency underruns that sound like hiccups
+     * while singing. Short looped practice beds stay in-memory for sample sync.
+     */
+    private fun shouldStreamBacking(file: File, request: ArmRequest?): Boolean {
+        if (request?.loopBacking == true) return false
+        val ext = file.extension.lowercase()
+        if (ext in streamedBackingExt) return true
+        // Long WAVs (processed key/tempo beds, ripped imports) also stutter in Oboe.
+        return durationMsOf(file) > 90_000L
+    }
+
     private fun loadBackingBed(request: ArmRequest?, sessionId: String, sampleRate: Int): ShortArray? {
         val relative = request?.backingRelativePath ?: return null
         val file = File(File(projectsRoot, sessionId), relative)
         if (!file.isFile) return null
-        // Skip the 6-minute PCM decode when the import is already longer than the
-        // mixer bed. Decoding then discarding caused Sing-start hitches and GC
-        // stutters right as MediaPlayer began the real stream.
-        if (request.loopBacking != true && durationMsOf(file) > 360_000L) return null
+        if (shouldStreamBacking(file, request)) return null
         val bed = BackingPcm.loadMono48k(file, sampleRate) ?: return null
         // A song longer than the in-memory bed would stop mid-song inside the
         // Oboe mixer — hand playback to the full-length MediaPlayer path.
@@ -573,6 +613,51 @@ class AndroidAudioEngine(
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    /**
+     * Fully prepared, seeked, not yet started. Preparing during count-in / while
+     * the mic opens means Sing can [MediaPlayer.start] with the first capture
+     * frame — no late-join gap that sounds like a pause.
+     */
+    private suspend fun prepareStreamingPlayer(file: File, request: ArmRequest?): MediaPlayer? {
+        if (!file.isFile) return null
+        val player = MediaPlayer()
+        return try {
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            player.setDataSource(file.absolutePath)
+            player.isLooping = request?.loopBacking == true
+            awaitPrepared(player)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pitch = Math.pow(2.0, (request?.keyShiftSemitones ?: 0) / 12.0).toFloat()
+                val speed = (request?.playbackRate ?: 1f).coerceIn(0.5f, 1.5f)
+                // Identity PlaybackParams engages Sonic DSP and stutters on some OEMs.
+                if (pitch != 1f || speed != 1f) {
+                    player.playbackParams = player.playbackParams.setPitch(pitch).setSpeed(speed)
+                }
+            }
+            val punch = request?.punchStartMs ?: 0L
+            val preRoll = if (punch > 0L) (request?.preRollMs ?: 0L).coerceAtLeast(0L) else 0L
+            val bedStart = (punch - preRoll).coerceAtLeast(0L).toInt()
+            if (bedStart > 0) player.seekTo(bedStart)
+            val gain = (request?.trackGain ?: 1f).coerceIn(0f, 1f)
+            player.setVolume(gain, gain)
+            player
+        } catch (_: Exception) {
+            runCatching { player.release() }
+            null
+        }
+    }
+
+    private fun backingFileFor(request: ArmRequest?, sessionId: String): File? {
+        val relative = request?.backingRelativePath ?: return null
+        val file = File(File(projectsRoot, sessionId), relative)
+        return file.takeIf { it.isFile }
     }
 
     private fun wantsVoicePerformance(request: ArmRequest?): Boolean =
@@ -673,6 +758,7 @@ class AndroidAudioEngine(
         active: ActiveRecording,
         request: ArmRequest?,
         preloadedBed: ShortArray? = null,
+        preparedPlayer: MediaPlayer? = null,
     ) {
         var capture = initialCapture
         val backingRelative = request?.backingRelativePath
@@ -680,7 +766,7 @@ class AndroidAudioEngine(
         val liveMix = capture.liveMix
         var backingInOboe = false
         val bed = if (liveMix) {
-            preloadedBed ?: if (backingFile?.isFile == true) {
+            preloadedBed ?: if (backingFile?.isFile == true && !shouldStreamBacking(backingFile, request)) {
                 loadBackingBed(request, active.sessionId, active.sampleRate)
             } else {
                 null
@@ -688,66 +774,36 @@ class AndroidAudioEngine(
         } else {
             null
         }
-        if (liveMix) {
-            if (bed != null) {
-                val punch = request?.punchStartMs ?: 0L
-                val preRoll = if (punch > 0L) (request?.preRollMs ?: 0L).coerceAtLeast(0L) else 0L
-                val startFrame = (((punch - preRoll).coerceAtLeast(0L)) * active.sampleRate / 1000L)
-                    .toInt()
-                    .coerceAtLeast(0)
-                OboeMic.setBacking(bed, request?.loopBacking == true, startFrame)
-                backingInOboe = true
-            } else if (backingFile?.isFile == true) {
-                // Bed unavailable (e.g. the song is longer than the in-memory
-                // mixer bed): the MediaPlayer fallback below plays the full
-                // song — no error, playback continues uninterrupted.
-            }
+        if (liveMix && bed != null) {
+            val punch = request?.punchStartMs ?: 0L
+            val preRoll = if (punch > 0L) (request?.preRollMs ?: 0L).coerceAtLeast(0L) else 0L
+            val startFrame = (((punch - preRoll).coerceAtLeast(0L)) * active.sampleRate / 1000L)
+                .toInt()
+                .coerceAtLeast(0)
+            OboeMic.setBacking(bed, request?.loopBacking == true, startFrame)
+            backingInOboe = true
+            // Oboe owns the song — discard any unused stream player.
+            runCatching { preparedPlayer?.release() }
         }
-        if (!backingInOboe && backingFile?.isFile == true) {
-            // Async prepare — sync prepare() blocked the capture thread and made
-            // imported songs start with a hitch before the first audible frame.
-            val fallback = MediaPlayer()
-            try {
-                fallback.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                )
-                fallback.setDataSource(backingFile.absolutePath)
-                fallback.isLooping = request?.loopBacking == true
-                scope.launch {
-                    try {
-                        awaitPrepared(fallback)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            val pitch = Math.pow(2.0, (request?.keyShiftSemitones ?: 0) / 12.0).toFloat()
-                            val speed = (request?.playbackRate ?: 1f).coerceIn(0.5f, 1.5f)
-                            // Only engage the playback-params DSP when actually needed —
-                            // setting it at identity pulls MediaPlayer into a Sonic
-                            // processing path that can stutter on some devices.
-                            if (pitch != 1f || speed != 1f) {
-                                fallback.playbackParams = fallback.playbackParams.setPitch(pitch).setSpeed(speed)
-                            }
-                        }
-                        val punch = request?.punchStartMs ?: 0L
-                        val preRoll = if (punch > 0L) (request?.preRollMs ?: 0L).coerceAtLeast(0L) else 0L
-                        val bedStart = (punch - preRoll).coerceAtLeast(0L).toInt()
-                        if (bedStart > 0) fallback.seekTo(bedStart)
-                        // Adopt only if this take is still live — a quick Stop
-                        // must not leave a late-prepared player running alone.
-                        if (activeTake === active && states.value.status.isLive()) {
-                            mediaPlayer = fallback
-                            if (!capturePaused && !pausedForFocusLoss) fallback.start()
-                        } else {
-                            runCatching { fallback.release() }
-                        }
-                    } catch (_: Exception) {
-                        runCatching { fallback.release() }
-                    }
-                }
-            } catch (_: Exception) {
-                runCatching { fallback.release() }
+        if (!backingInOboe && preparedPlayer != null) {
+            // Pre-buffered during count-in / mic open — start with the take.
+            mediaPlayer = preparedPlayer
+            if (!capturePaused && !pausedForFocusLoss) {
+                runCatching { preparedPlayer.start() }
             }
+        } else if (!backingInOboe && backingFile?.isFile == true) {
+            // Last-resort sync prepare when the parallel job failed.
+            scope.launch {
+                val fallback = prepareStreamingPlayer(backingFile, request) ?: return@launch
+                if (activeTake === active && states.value.status.isLive() && mediaPlayer == null) {
+                    mediaPlayer = fallback
+                    if (!capturePaused && !pausedForFocusLoss) runCatching { fallback.start() }
+                } else {
+                    runCatching { fallback.release() }
+                }
+            }
+        } else {
+            runCatching { preparedPlayer?.release() }
         }
 
         states.update {
