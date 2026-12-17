@@ -24,6 +24,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -162,6 +163,8 @@ fun LibraryRoute(
     renameSession: RenameSession? = null,
     onOpen: (String) -> Unit,
     onListen: (String) -> Unit = {},
+    onImport: (() -> Unit)? = null,
+    onOpenNew: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val viewModel: LibraryViewModel = viewModel(
@@ -252,6 +255,16 @@ fun LibraryRoute(
                 mark = StatusMark.SONG,
                 fillMax = false,
             )
+            if (onImport != null) {
+                Button(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
+                    Text(copy.importTrack, maxLines = 1)
+                }
+            }
+            if (onOpenNew != null) {
+                OutlinedButton(onClick = onOpenNew, modifier = Modifier.fillMaxWidth()) {
+                    Text("Open New — empty stage", maxLines = 1)
+                }
+            }
         } else if (visible.isEmpty()) {
             EmptyState(
                 title = copy.noSearchResults,

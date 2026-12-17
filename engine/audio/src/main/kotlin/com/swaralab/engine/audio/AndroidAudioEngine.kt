@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -379,15 +380,19 @@ class AndroidAudioEngine(
             return@withLock TakeControl.Started(takeId)
         }
 
+        // Decode the bed while the mic stream opens — sequential load used to
+        // stall Sing start on imported MP3/M4A files (full-song PCM decode).
+        val bedJob = async { loadBackingBed(request, sessionId, sampleRate) }
         val capture = runCatching { openCapture(sampleRate, request) }.getOrElse { err ->
             emitError(mapOpenError(err))
             null
         } ?: run {
+            bedJob.cancel()
             activeTake = null
             emitError(AudioEngineError.DeviceBusy)
             return@withLock TakeControl.TransportUnavailable
         }
-        beginCapture(capture, active, request, loadBackingBed(request, sessionId, sampleRate))
+        beginCapture(capture, active, request, bedJob.await())
         TakeControl.Started(takeId)
         }
     }
@@ -538,6 +543,10 @@ class AndroidAudioEngine(
         val relative = request?.backingRelativePath ?: return null
         val file = File(File(projectsRoot, sessionId), relative)
         if (!file.isFile) return null
+        // Skip the 6-minute PCM decode when the import is already longer than the
+        // mixer bed. Decoding then discarding caused Sing-start hitches and GC
+        // stutters right as MediaPlayer began the real stream.
+        if (request.loopBacking != true && durationMsOf(file) > 360_000L) return null
         val bed = BackingPcm.loadMono48k(file, sampleRate) ?: return null
         // A song longer than the in-memory bed would stop mid-song inside the
         // Oboe mixer — hand playback to the full-length MediaPlayer path.
@@ -551,6 +560,19 @@ class AndroidAudioEngine(
         )
         if (config.isIdentity()) return pcm
         return PcmWarp.toShort(PcmWarp.shiftAndStretch(PcmWarp.toFloat(pcm), config.semitones, config.tempo))
+    }
+
+    /** Fast metadata probe — avoids a full decode just to learn the song is long. */
+    private fun durationMsOf(file: File): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     private fun wantsVoicePerformance(request: ArmRequest?): Boolean =
@@ -682,27 +704,49 @@ class AndroidAudioEngine(
             }
         }
         if (!backingInOboe && backingFile?.isFile == true) {
-            runCatching {
-                mediaPlayer = MediaPlayer().apply {
-                    setDataSource(backingFile.absolutePath)
-                    isLooping = request?.loopBacking == true
-                    prepare()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        val pitch = Math.pow(2.0, (request?.keyShiftSemitones ?: 0) / 12.0).toFloat()
-                        val speed = (request?.playbackRate ?: 1f).coerceIn(0.5f, 1.5f)
-                        // Only engage the playback-params DSP when actually needed —
-                        // setting it at identity pulls MediaPlayer into a Sonic
-                        // processing path that can stutter on some devices.
-                        if (pitch != 1f || speed != 1f) {
-                            playbackParams = playbackParams.setPitch(pitch).setSpeed(speed)
+            // Async prepare — sync prepare() blocked the capture thread and made
+            // imported songs start with a hitch before the first audible frame.
+            val fallback = MediaPlayer()
+            try {
+                fallback.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                fallback.setDataSource(backingFile.absolutePath)
+                fallback.isLooping = request?.loopBacking == true
+                scope.launch {
+                    try {
+                        awaitPrepared(fallback)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            val pitch = Math.pow(2.0, (request?.keyShiftSemitones ?: 0) / 12.0).toFloat()
+                            val speed = (request?.playbackRate ?: 1f).coerceIn(0.5f, 1.5f)
+                            // Only engage the playback-params DSP when actually needed —
+                            // setting it at identity pulls MediaPlayer into a Sonic
+                            // processing path that can stutter on some devices.
+                            if (pitch != 1f || speed != 1f) {
+                                fallback.playbackParams = fallback.playbackParams.setPitch(pitch).setSpeed(speed)
+                            }
                         }
+                        val punch = request?.punchStartMs ?: 0L
+                        val preRoll = if (punch > 0L) (request?.preRollMs ?: 0L).coerceAtLeast(0L) else 0L
+                        val bedStart = (punch - preRoll).coerceAtLeast(0L).toInt()
+                        if (bedStart > 0) fallback.seekTo(bedStart)
+                        // Adopt only if this take is still live — a quick Stop
+                        // must not leave a late-prepared player running alone.
+                        if (activeTake === active && states.value.status.isLive()) {
+                            mediaPlayer = fallback
+                            if (!capturePaused && !pausedForFocusLoss) fallback.start()
+                        } else {
+                            runCatching { fallback.release() }
+                        }
+                    } catch (_: Exception) {
+                        runCatching { fallback.release() }
                     }
-                    val punch = request?.punchStartMs ?: 0L
-                    val preRoll = if (punch > 0L) (request?.preRollMs ?: 0L).coerceAtLeast(0L) else 0L
-                    val bedStart = (punch - preRoll).coerceAtLeast(0L).toInt()
-                    if (bedStart > 0) seekTo(bedStart)
-                    start()
                 }
+            } catch (_: Exception) {
+                runCatching { fallback.release() }
             }
         }
 

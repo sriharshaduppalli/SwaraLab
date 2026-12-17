@@ -1024,6 +1024,8 @@ internal fun MusicalSetupCard(
     onHeardSyncClick: () -> Unit = {},
 ) {
     val copy = LocalAppCopy.current
+    var showAllKeys by remember { mutableStateOf(false) }
+    var showMoreTiming by remember { mutableStateOf(false) }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -1033,31 +1035,48 @@ internal fun MusicalSetupCard(
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(text = "Start in time & in key", style = MaterialTheme.typography.titleLarge)
             Text(
-                text = "4-beat count-in, click, and a key that matches your range.",
+                text = "Key, count-in, and click — open More only when you need guide tone or voice monitor.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = SwaraColors.Muted,
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                MusicalKeys.ALL.forEach { key ->
-                    FilterChip(
-                        selected = key == keyName,
-                        onClick = { onKey(key) },
-                        label = { Text(key) },
-                    )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Key $keyName · ${scaleMode.label()}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SwaraColors.Teal,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { showAllKeys = !showAllKeys }) {
+                    Text(if (showAllKeys) "Done" else "Change key")
                 }
             }
-            Text(
-                text = copy.raga,
-                style = MaterialTheme.typography.bodyMedium,
-                color = SwaraColors.Muted,
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ScaleMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = mode == scaleMode,
-                        onClick = { onMode(mode) },
-                        label = { Text(mode.label()) },
-                    )
+            if (showAllKeys) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MusicalKeys.ALL.forEach { key ->
+                        FilterChip(
+                            selected = key == keyName,
+                            onClick = { onKey(key) },
+                            label = { Text(key) },
+                        )
+                    }
+                }
+                Text(
+                    text = copy.raga,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SwaraColors.Muted,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ScaleMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = mode == scaleMode,
+                            onClick = { onMode(mode) },
+                            label = { Text(mode.label()) },
+                        )
+                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1071,17 +1090,23 @@ internal fun MusicalSetupCard(
                     onClick = { onMetronome(!metronomeEnabled) },
                     label = { Text(if (metronomeEnabled) "Click on" else "Click off") },
                 )
-                FilterChip(
-                    selected = headphoneFx,
-                    onClick = { onHeadphoneFx(!headphoneFx) },
-                    // Same control as the FX-sheet switch — keep the wording aligned.
-                    label = { Text(if (headphoneFx) "Hear my voice ✓" else "Hear my voice") },
-                )
-                FilterChip(
-                    selected = guidePlaying,
-                    onClick = onPlayGuide,
-                    label = { Text(if (guidePlaying) copy.stopGuide else copy.playGuide) },
-                )
+                TextButton(onClick = { showMoreTiming = !showMoreTiming }) {
+                    Text(if (showMoreTiming) "Less" else "More")
+                }
+            }
+            if (showMoreTiming) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = headphoneFx,
+                        onClick = { onHeadphoneFx(!headphoneFx) },
+                        label = { Text(if (headphoneFx) "Hear my voice ✓" else "Hear my voice") },
+                    )
+                    FilterChip(
+                        selected = guidePlaying,
+                        onClick = onPlayGuide,
+                        label = { Text(if (guidePlaying) copy.stopGuide else copy.playGuide) },
+                    )
+                }
             }
             Text(
                 text = "Click tempo ${tempoBpm.roundToInt()} BPM",

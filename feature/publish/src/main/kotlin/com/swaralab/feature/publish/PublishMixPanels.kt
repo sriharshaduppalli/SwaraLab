@@ -55,7 +55,12 @@ internal fun MixDeskSections(
                 modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(text = "Track Volumes & Sync", style = MaterialTheme.typography.titleLarge)
+                Text(text = "1 · Balance tracks", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = "Set levels and sync first. Export comes after you hear the mix.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SwaraColors.Muted,
+                )
                 state.tracks.forEach { track ->
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
@@ -169,7 +174,12 @@ internal fun MixDeskSections(
                 modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(text = "Hear the mix", style = MaterialTheme.typography.titleLarge)
+                Text(text = "2 · Hear & shape voice", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = "Pitch and tone here. Extra FX stay under More until you need them.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SwaraColors.Muted,
+                )
                 VocalHearGraph(
                     readout = VocalHearReadout(
                         waveform = audioState.metrics.waveformHistory,
@@ -296,6 +306,30 @@ internal fun MixDeskSections(
             }
         }
 
+        Text(text = "3 · Target format", style = MaterialTheme.typography.titleLarge)
+        Text(
+            text = "Pick where this will land — loudness and frame follow the target.",
+            style = MaterialTheme.typography.bodySmall,
+            color = SwaraColors.Muted,
+        )
+        PublishTarget.entries.forEach { target ->
+            val (accent, wash) = when (target) {
+                PublishTarget.REELS, PublishTarget.SHORTS ->
+                    SwaraColors.Rose to SwaraColors.RoseWash
+                PublishTarget.WHATSAPP, PublishTarget.SQUARE ->
+                    SwaraColors.Gold to SwaraColors.GoldWash
+                else -> SwaraColors.Teal to SwaraColors.TealWash
+            }
+            ChoiceCard(
+                title = target.label(),
+                body = shareCopy(target),
+                selected = state.target == target,
+                accent = accent,
+                accentWash = wash,
+                onClick = { viewModel.select(target) },
+            )
+        }
+
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -306,7 +340,13 @@ internal fun MixDeskSections(
                 modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(text = "Clip length for sharing", style = MaterialTheme.typography.titleMedium)
+                Text(text = "4 · Export & share", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = "Mix first, then share or save. Stems and invites stay under More.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SwaraColors.Muted,
+                )
+                Text(text = "Clip length", style = MaterialTheme.typography.titleMedium)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -360,26 +400,11 @@ internal fun MixDeskSections(
                         },
                     )
                 }
-                Row(
+                OutlinedButton(
+                    onClick = { viewModel.exportKind(ExportKind.LYRIC_VIDEO, context) },
+                    enabled = !state.busy,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { viewModel.exportKind(ExportKind.VOCALS) },
-                        enabled = !state.busy,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Vocals") }
-                    OutlinedButton(
-                        onClick = { viewModel.exportKind(ExportKind.BACKING) },
-                        enabled = !state.busy,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Backing") }
-                    OutlinedButton(
-                        onClick = { viewModel.exportKind(ExportKind.COMPACT) },
-                        enabled = !state.busy,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Compact") }
-                }
+                ) { Text("9:16 Lyric Video") }
                 if (state.hasCameraVideo) {
                     Button(
                         onClick = { viewModel.exportKind(ExportKind.VIDEO, context) },
@@ -387,62 +412,78 @@ internal fun MixDeskSections(
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(copy.shareCamera) }
                 }
-                OutlinedButton(
-                    onClick = { viewModel.exportKind(ExportKind.LYRIC_VIDEO, context) },
-                    enabled = !state.busy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("9:16 Lyric Video (MP4 for Reels & Status)") }
-                Text(
-                    text = "Creates a 9:16 vertical MP4 with your audio mix, waveform, and lyrics so you can post to Instagram Reels, YouTube Shorts, or WhatsApp Status without a camera.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SwaraColors.Muted,
-                )
-                Text(text = "Stem export", style = MaterialTheme.typography.titleMedium)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FilterChip(
-                        selected = state.stems.mix,
-                        onClick = { viewModel.setStemFlag(mix = !state.stems.mix) },
-                        label = { Text("Final mix") },
-                    )
-                    FilterChip(
-                        selected = state.stems.leadDry,
-                        onClick = { viewModel.setStemFlag(leadDry = !state.stems.leadDry) },
-                        label = { Text("Lead dry") },
-                    )
+                var showMoreExport by remember { mutableStateOf(false) }
+                TextButton(onClick = { showMoreExport = !showMoreExport }) {
+                    Text(if (showMoreExport) "Hide more export options" else "More export options")
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FilterChip(
-                        selected = state.stems.vocals,
-                        onClick = { viewModel.setStemFlag(vocals = !state.stems.vocals) },
-                        label = { Text("All vocals") },
-                    )
-                    FilterChip(
-                        selected = state.stems.layers,
-                        onClick = { viewModel.setStemFlag(layers = !state.stems.layers) },
-                        label = { Text("Layers") },
-                    )
-                    FilterChip(
-                        selected = state.stems.backing,
-                        onClick = { viewModel.setStemFlag(backing = !state.stems.backing) },
-                        label = { Text("Backing") },
-                    )
+                if (showMoreExport) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.exportKind(ExportKind.VOCALS) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Vocals") }
+                        OutlinedButton(
+                            onClick = { viewModel.exportKind(ExportKind.BACKING) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Backing") }
+                        OutlinedButton(
+                            onClick = { viewModel.exportKind(ExportKind.COMPACT) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Compact") }
+                    }
+                    Text(text = "Stem export", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FilterChip(
+                            selected = state.stems.mix,
+                            onClick = { viewModel.setStemFlag(mix = !state.stems.mix) },
+                            label = { Text("Final mix") },
+                        )
+                        FilterChip(
+                            selected = state.stems.leadDry,
+                            onClick = { viewModel.setStemFlag(leadDry = !state.stems.leadDry) },
+                            label = { Text("Lead dry") },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FilterChip(
+                            selected = state.stems.vocals,
+                            onClick = { viewModel.setStemFlag(vocals = !state.stems.vocals) },
+                            label = { Text("All vocals") },
+                        )
+                        FilterChip(
+                            selected = state.stems.layers,
+                            onClick = { viewModel.setStemFlag(layers = !state.stems.layers) },
+                            label = { Text("Layers") },
+                        )
+                        FilterChip(
+                            selected = state.stems.backing,
+                            onClick = { viewModel.setStemFlag(backing = !state.stems.backing) },
+                            label = { Text("Backing") },
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.exportKind(ExportKind.STEMS) },
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Export stems") }
+                    OutlinedButton(
+                        onClick = { viewModel.shareInvite(context) },
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Invite a friend to sing the other part") }
                 }
-                OutlinedButton(
-                    onClick = { viewModel.exportKind(ExportKind.STEMS) },
-                    enabled = !state.busy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Export stems") }
-                OutlinedButton(
-                    onClick = { viewModel.shareInvite(context) },
-                    enabled = !state.busy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Invite a friend to sing the other part") }
                 if (state.exportedRelativePath != null) {
                     val isPlaying = audioState.playingRelativePath == state.exportedRelativePath
                     Row(
@@ -486,25 +527,6 @@ internal fun MixDeskSections(
                     )
                 }
             }
-        }
-
-        Text(text = "Target format", style = MaterialTheme.typography.titleLarge)
-        PublishTarget.entries.forEach { target ->
-            val (accent, wash) = when (target) {
-                PublishTarget.REELS, PublishTarget.SHORTS ->
-                    SwaraColors.Rose to SwaraColors.RoseWash
-                PublishTarget.WHATSAPP, PublishTarget.SQUARE ->
-                    SwaraColors.Gold to SwaraColors.GoldWash
-                else -> SwaraColors.Teal to SwaraColors.TealWash
-            }
-            ChoiceCard(
-                title = target.label(),
-                body = shareCopy(target),
-                selected = state.target == target,
-                accent = accent,
-                accentWash = wash,
-                onClick = { viewModel.select(target) },
-            )
         }
 }
 

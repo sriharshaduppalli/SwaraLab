@@ -52,7 +52,9 @@ import com.swaralab.domain.usecase.RenameSession
 import com.swaralab.domain.usecase.StartSession
 import com.swaralab.domain.usecase.UpdateLyrics
 import com.swaralab.ui.BoothCanvas
+import com.swaralab.ui.EmptyState
 import com.swaralab.ui.LocalAppCopy
+import com.swaralab.ui.StatusMark
 import com.swaralab.ui.PageHero
 import com.swaralab.ui.SwaraColors
 import java.io.File
@@ -295,7 +297,13 @@ fun TrendingRoute(
                 FilterChip(
                     selected = favOnly,
                     onClick = { favOnly = !favOnly },
-                    label = { Text(if (favOnly) "♥ Favorites" else "♡ Favorites", maxLines = 1, softWrap = false) },
+                    label = {
+                        Text(
+                            if (favOnly) "Favorites only" else "Favorites",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    },
                 )
                 languages.forEach { language ->
                     FilterChip(
@@ -347,14 +355,42 @@ fun TrendingRoute(
             }
             val rest = filtered.filter { it !in hot }
             if (rest.isEmpty() && hotList.isEmpty()) {
-                Text(
-                    text = if (favOnly && favorites.isEmpty()) {
-                        "No favorites yet. Tap the heart on any song to keep it here."
-                    } else {
-                        "No songs match. Clear the search or pick another filter."
+                EmptyState(
+                    title = when {
+                        favOnly && favorites.isEmpty() -> "No favorites yet"
+                        favOnly -> "Nothing in favorites matches"
+                        query.isNotBlank() -> "No songs match"
+                        else -> "No songs here"
                     },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SwaraColors.Muted,
+                    message = when {
+                        favOnly && favorites.isEmpty() ->
+                            "Tap the heart on any song to keep it here. Favorites stay on this phone."
+                        favOnly ->
+                            "Clear search or language filters, or turn off Favorites only."
+                        query.isNotBlank() || languageFilter != "All" ->
+                            "Clear the search or pick another language filter."
+                        else ->
+                            "Practice loops will appear here. Pull to refresh when online for open-license recordings."
+                    },
+                    mark = StatusMark.SONG,
+                    fillMax = false,
+                    actionLabel = when {
+                        favOnly -> "Show all songs"
+                        query.isNotBlank() || languageFilter != "All" -> "Clear filters"
+                        else -> null
+                    },
+                    onAction = when {
+                        favOnly -> {{
+                            favOnly = false
+                            query = ""
+                            languageFilter = "All"
+                        }}
+                        query.isNotBlank() || languageFilter != "All" -> {{
+                            query = ""
+                            languageFilter = "All"
+                        }}
+                        else -> null
+                    },
                 )
             }
             rest.forEach { song ->

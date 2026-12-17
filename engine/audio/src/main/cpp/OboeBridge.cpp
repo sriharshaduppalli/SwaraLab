@@ -328,6 +328,9 @@ bool openOne(
     } else {
         builder.setUsage(oboe::Usage::Media);
         builder.setContentType(oboe::ContentType::Music);
+        // ~200 ms capacity: LowLatency still preferred, but imported backing
+        // mixes used to underrun under pitch+disk load and sound like hiccups.
+        builder.setBufferCapacityInFrames(std::max(sampleRate / 5, 4096));
     }
     auto result = builder.openStream(dest);
     if (result != oboe::Result::OK) {

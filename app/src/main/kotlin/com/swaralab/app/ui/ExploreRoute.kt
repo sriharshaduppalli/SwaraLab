@@ -44,7 +44,7 @@ fun ExploreRoute(
     ) {
         PageHero(
             title = copy.tabNew,
-            body = "Start a song stage, import a track you can use, or warm up. Duet and group layers open after you Sing.",
+            body = "Three ways in: empty stage, import a song from this phone, or warm up. Preview the track before you Sing.",
             accent = SwaraColors.Teal,
         )
         CompactChoiceCard(
@@ -56,7 +56,7 @@ fun ExploreRoute(
         )
         CompactChoiceCard(
             title = copy.singFromPhone,
-            body = copy.singFromPhoneBody,
+            body = "Import MP3/M4A from this phone, preview it, then Sing over it. Confirm you can use the track first.",
             onClick = onImport,
             accent = SwaraColors.Gold,
             accentWash = SwaraColors.GoldWash,

@@ -35,8 +35,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -272,9 +272,9 @@ fun HomeRoute(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            QuickActionCard("🎤", "Sing now", Modifier.weight(1f)) { viewModel.start(SessionKind.SONG) }
-            QuickActionCard("🏋", "Voice Gym", Modifier.weight(1f), onVoiceGym)
-            QuickActionCard("🔥", "Trending", Modifier.weight(1f), onTrending)
+            QuickActionCard("Sing now", Modifier.weight(1f)) { viewModel.start(SessionKind.SONG) }
+            QuickActionCard("Voice Gym", Modifier.weight(1f), onVoiceGym)
+            QuickActionCard("Trending", Modifier.weight(1f), onTrending)
         }
         if (gymStreakDays > 0) {
             Surface(
@@ -285,7 +285,7 @@ fun HomeRoute(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "🔥 $gymStreakDays-day Voice Gym streak — keep it alive!",
+                    text = "$gymStreakDays-day Voice Gym streak — tap to keep practising",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SwaraColors.Ink,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -435,7 +435,6 @@ internal fun boothRowDetail(row: SessionSummary): String {
 
 @Composable
 private fun QuickActionCard(
-    icon: String,
     label: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -447,20 +446,15 @@ private fun QuickActionCard(
         border = BorderStroke(1.dp, SwaraColors.Line),
         modifier = modifier,
     ) {
-        Column(
-            Modifier
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = SwaraColors.Ink,
+            maxLines = 1,
+            modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(icon, fontSize = 20.sp)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = SwaraColors.Ink,
-                maxLines = 1,
-            )
-        }
+                .padding(vertical = 16.dp),
+            textAlign = TextAlign.Center,
+        )
     }
 }

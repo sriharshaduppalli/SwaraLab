@@ -341,6 +341,8 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             renameSession = graph.renameSession,
                             onOpen = { id -> nav.navigate(Routes.studio(id)) },
                             onListen = { id -> nav.navigate(Routes.listen(id)) },
+                            onImport = { nav.navigate(Screen.Import.route) },
+                            onOpenNew = { openTab(1) },
                         )
                         5 -> AccountRoute(
                             registerAccount = graph.registerAccount,

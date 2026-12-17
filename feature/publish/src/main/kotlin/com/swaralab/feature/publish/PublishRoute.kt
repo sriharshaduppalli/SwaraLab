@@ -904,7 +904,7 @@ fun PublishRoute(
         TextButton(onClick = onBack) { Text("Back to stage") }
         PageHero(
             title = copy.mixSave,
-            body = "Balance the track and your voice, then hear it at share loudness before you export.",
+            body = "1 Balance · 2 Hear · 3 Pick format · 4 Export. Use the bottom bar to hear dry or mix before you share.",
             accent = SwaraColors.Teal,
         )
         MixDeskSections(

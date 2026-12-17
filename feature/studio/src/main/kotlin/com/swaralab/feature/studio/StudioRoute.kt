@@ -989,6 +989,8 @@ fun StudioRoute(
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    val backing = state.backing
+                    val isPlayingBacking = backing != null && playingRelativePath == backing.relativePath
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1007,7 +1009,7 @@ fun StudioRoute(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val compactPad = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                            if (state.backing == null) {
+                            if (backing == null) {
                                 TextButton(
                                     onClick = viewModel::loadSampleBacking,
                                     contentPadding = compactPad,
@@ -1015,13 +1017,12 @@ fun StudioRoute(
                                     Text("Sample drone", maxLines = 1, softWrap = false)
                                 }
                             } else {
-                                val isPlayingBacking = playingRelativePath == state.backing.relativePath
                                 TextButton(
-                                    onClick = { viewModel.togglePlayClip(state.backing.relativePath) },
+                                    onClick = { viewModel.togglePlayClip(backing.relativePath) },
                                     contentPadding = compactPad,
                                 ) {
                                     Text(
-                                        if (isPlayingBacking) "Stop" else "Preview",
+                                        if (isPlayingBacking) "Stop" else "Play song",
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         softWrap = false,
@@ -1038,7 +1039,7 @@ fun StudioRoute(
                                 contentPadding = compactPad,
                             ) {
                                 Text(
-                                    if (state.backing == null) "Track" else "Change",
+                                    if (backing == null) "Track" else "Change",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     softWrap = false,
@@ -1046,15 +1047,18 @@ fun StudioRoute(
                             }
                         }
                     }
-                    val backing = state.backing
                     Text(
                         text = if (backing != null) {
-                            "${backing.name} · ${backing.durationText}"
+                            if (isPlayingBacking) {
+                                "Playing · ${backing.name} · ${backing.durationText}"
+                            } else {
+                                "${backing.name} · ${backing.durationText} · tap Play song to hear it before you Sing"
+                            }
                         } else {
                             "Confirm you can use a track, import it, then optionally try Music only (center-vocal pull — not ML stems)."
                         },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SwaraColors.Muted,
+                        color = if (backing != null && isPlayingBacking) SwaraColors.Teal else SwaraColors.Muted,
                     )
                     if (backing?.isInstrumental == true) {
                         Text(
