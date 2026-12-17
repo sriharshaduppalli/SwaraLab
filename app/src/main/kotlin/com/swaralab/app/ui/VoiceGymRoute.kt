@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -39,6 +40,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,12 +60,16 @@ import com.swaralab.domain.audio.VoiceGate
 import com.swaralab.domain.audio.VoiceGym
 import com.swaralab.domain.learn.GymCurriculum
 import com.swaralab.domain.learn.GymExercise
+import com.swaralab.domain.learn.GuidedGymRun
+import com.swaralab.domain.learn.GymProgress
 import com.swaralab.domain.learn.GymProgressBook
+import com.swaralab.domain.learn.GymStepResult
 import com.swaralab.ui.BoothCanvas
 import com.swaralab.ui.LocalAppCopy
 import com.swaralab.ui.PageHero
 import com.swaralab.ui.SwaraColors
 import com.swaralab.session.FileGymProgress
+import com.swaralab.session.GymProgressSaveQueue
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -75,8 +82,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Voice Gym: beginner voice exercises — match the drone (sing in tune),
@@ -95,6 +104,7 @@ private data class GymSample(
 /** Live mic reader feeding [VocalSignalAnalyzer] without recording anything. */
 private class MicMeter(private val onSample: (GymSample) -> Unit) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
     private var recorder: AudioRecord? = null
     private var job: Job? = null
 
@@ -122,8 +132,13 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
             audioRecord.release()
             return
         }
+        try {
+            audioRecord.startRecording()
+        } catch (_: Exception) {
+            audioRecord.release()
+            return
+        }
         recorder = audioRecord
-        audioRecord.startRecording()
         job = scope.launch {
             val chunk = ShortArray(2048)
             var metrics = VocalMetrics()
@@ -134,8 +149,13 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
             // Hysteresis + median smoothing so the meters stay calm in room noise.
             val voiceGate = VoiceGate()
             while (recorder === audioRecord) {
-                val read = audioRecord.read(chunk, 0, chunk.size)
-                if (read <= 0) continue
+                val read = try {
+                    audioRecord.read(chunk, 0, chunk.size)
+                } catch (_: Exception) {
+                    break
+                }
+                if (read < 0) break
+                if (read == 0) continue
                 metrics = VocalSignalAnalyzer.analyzeFrame(chunk, read, sampleRate, metrics)
                 val now = SystemClock.elapsedRealtime()
                 var sumSq = 0.0
@@ -143,8 +163,9 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
                 val rms = kotlin.math.sqrt(sumSq / read)
                 val candidate = metrics.pitchHz in 75f..1000f && rms > 0.012
                 val voiced = voiceGate.onFrame(metrics.pitchHz.toDouble(), rms, candidate)
-                quietSinceMs = if (rms < 0.008) quietSinceMs + 43L else 0L
                 val onset = !gateHigh && rms > 0.025 && quietSinceMs > 200L && now - lastOnsetMs > 250L
+                // Check the preceding silence before the loud frame clears it.
+                quietSinceMs = if (rms < 0.008) quietSinceMs + read * 1_000L / sampleRate else 0L
                 if (onset) {
                     lastOnsetMs = now
                     gateHigh = true
@@ -153,16 +174,17 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
                 }
                 if (now - lastEmitAt >= 40L) {
                     lastEmitAt = now
-                    onSample(
-                        GymSample(
+                    val sample = GymSample(
                             pitchHz = voiceGate.stableHz,
                             rmsDb = metrics.rmsDb,
                             voiced = voiced,
                             displayVoiced = voiceGate.holdsDisplay(),
                             onset = onset,
                             atMs = now,
-                        ),
-                    )
+                        )
+                    withContext(Dispatchers.Main.immediate) {
+                        if (recorder === audioRecord) onSample(sample)
+                    }
                 }
             }
         }
@@ -171,11 +193,17 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
     fun stop() {
         job?.cancel()
         job = null
-        recorder?.let { rec ->
-            runCatching { rec.stop() }
-            rec.release()
-        }
+        val previous = recorder
         recorder = null
+        previous?.let { rec ->
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+        }
+    }
+
+    fun release() {
+        stop()
+        scope.cancel()
     }
 }
 
@@ -216,7 +244,7 @@ class LoopPlayer {
                 if (idx >= frames) break
                 val t = i.toDouble() / rate
                 val v = amp * kotlin.math.exp(-t * 70.0) * sin(2.0 * PI * freq * t)
-                buf.putShort((v.coerceIn(-1.0, 1.0) * 32767).toInt().toShort())
+                buf.putShort(idx * 2, (v.coerceIn(-1.0, 1.0) * 32767).toInt().toShort())
             }
         }
         startStatic(buf.array(), frames)
@@ -283,21 +311,24 @@ fun VoiceGymRoute(
     ) { granted -> micGranted = granted }
 
     val holdTracker = remember(exercise, tonicHz) { VoiceGym.TuningHoldTracker(holdTargetMs = 1_500L) }
-    var holdVerdict by remember(exercise, tonicHz) { mutableStateOf<VoiceGym.TuningVerdict?>(null) }
+    var holdVerdict by remember { mutableStateOf<VoiceGym.TuningVerdict?>(null) }
     val sargamCoach = remember(exercise, tonicHz) {
         VoiceGym.SargamCoach(VoiceGym.sargamTargets(tonicHz), holdMsPerNote = 1_200L)
     }
-    var sargamStep by remember(exercise, tonicHz) { mutableStateOf<VoiceGym.SargamStep?>(null) }
+    var sargamStep by remember { mutableStateOf<VoiceGym.SargamStep?>(null) }
     val sustainTracker = remember(exercise, tonicHz) { VoiceGym.SustainTracker() }
-    var sustainLongest by remember(exercise, tonicHz) { mutableStateOf(0L) }
-    val beatJudge = remember(metronomeStartMs) {
-        VoiceGym.BeatJudge(periodMs = 750L, startMs = metronomeStartMs)
+    var sustainLongest by remember { mutableStateOf(0L) }
+    var sustainLogged by remember { mutableStateOf(false) }
+    var beatJudge by remember {
+        mutableStateOf(VoiceGym.BeatJudge(periodMs = 750L, startMs = 0L))
     }
     var beatVerdict by remember { mutableStateOf<VoiceGym.BeatVerdict?>(null) }
     var beatAccuracy by remember { mutableStateOf(0f) }
     var beatOnsets by remember { mutableStateOf(0) }
     var quickFireRunning by remember { mutableStateOf(false) }
+    var quickFireFinished by remember { mutableStateOf(false) }
     var quickFireRemainingMs by remember { mutableStateOf(60_000L) }
+    var quickFireDeadlineMs by remember { mutableStateOf(0L) }
     var quickFireScore by remember { mutableStateOf(0) }
     var quickFireStreak by remember { mutableStateOf(0) }
     var quickFireTarget by remember { mutableStateOf<Double?>(null) }
@@ -307,101 +338,181 @@ fun VoiceGymRoute(
     val slideCoach = remember(exercise, tonicHz) {
         VoiceGym.SlideCoach(lowHz = tonicHz, highHz = tonicHz * 1.5)
     }
-    var slideStep by remember(exercise, tonicHz) { mutableStateOf<VoiceGym.SlideStep?>(null) }
+    var slideStep by remember { mutableStateOf<VoiceGym.SlideStep?>(null) }
     var breathStart by remember { mutableStateOf(-1L) }
     var breathNow by remember { mutableStateOf(0L) }
+    var breathDone by remember { mutableStateOf(false) }
+    var listening by remember { mutableStateOf(true) }
+    var attemptStartedAt by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+    var tuneSaLogged by remember { mutableStateOf(false) }
+    var sargamLogged by remember { mutableStateOf(false) }
+    var lastSlideReps by remember { mutableStateOf(0) }
 
     val mic = remember { MicMeter { sample -> lastSample = sample } }
     val players = remember { LoopPlayer() }
 
+    // Only acknowledged saves unlock levels. Failed work remains queued for retry.
+    val saveQueue = remember(gymProgress) { GymProgressSaveQueue(gymProgress) }
+    var saveState by remember(saveQueue) { mutableStateOf(saveQueue.snapshot()) }
+    val progress = saveState.progress
+    val saveRequests = remember(saveQueue) {
+        Channel<Unit>(Channel.CONFLATED)
+    }
+    val navigationScope = rememberCoroutineScope()
+    var leaving by remember { mutableStateOf(false) }
+    fun recordProgress(update: (GymProgress) -> GymProgress) {
+        saveState = saveQueue.enqueue(update)
+        saveRequests.trySend(Unit)
+    }
+    fun bankSustain() {
+        if (exercise == GymExercise.HOLD_NOTE && sustainLongest > 0L && !sustainLogged) {
+            val result = sustainLongest
+            val day = java.time.LocalDate.now().toEpochDay()
+            recordProgress { GymProgressBook.withSustain(it, day, result) }
+            sustainLogged = true
+        }
+    }
+    fun endQuickMatch(finished: Boolean) {
+        if (quickFireRunning && quickFireScore > 0) {
+            val score = quickFireScore
+            val day = java.time.LocalDate.now().toEpochDay()
+            recordProgress { GymProgressBook.withQuickMatch(it, day, score) }
+        }
+        quickFireRunning = false
+        quickFireFinished = finished
+        players.stop()
+    }
     fun stopAll() {
+        bankSustain()
+        endQuickMatch(finished = false)
         mic.stop()
+        listening = false
         players.stop()
         droneOn = false
         metronomeOn = false
-        quickFireRunning = false
         breathStart = -1L
-        // Bank the sustain result before leaving the exercise.
-        if (exercise == GymExercise.HOLD_NOTE && sustainLongest > 0L) {
-            runCatching {
-                gymProgress?.update {
-                    GymProgressBook.withSustain(it, java.time.LocalDate.now().toEpochDay(), sustainLongest)
-                }
-            }
+    }
+    fun leaveAfterSaving(action: () -> Unit) {
+        if (leaving) return
+        leaving = true
+        stopAll()
+        navigationScope.launch {
+            withContext(Dispatchers.IO) { saveQueue.flush() }
+            saveState = saveQueue.snapshot()
+            leaving = false
+            if (saveState.pendingWrites == 0) action()
         }
     }
-
-    DisposableEffect(Unit) {
-        if (micGranted) mic.start(context)
-        onDispose { stopAll() }
-    }
-
-    // Feed the live samples to the active exercise coach.
-    val todayEpochDay = java.time.LocalDate.now().toEpochDay()
-    var tuneSaLogged by remember(exercise, tonicHz) { mutableStateOf(false) }
-    var sargamLogged by remember(exercise, tonicHz) { mutableStateOf(false) }
-    var quickFireWasRunning by remember { mutableStateOf(false) }
-    var lastSlideReps by remember(exercise, tonicHz) { mutableStateOf(0) }
-
-    // ---- Structured curriculum (guided riyaaz) ----
-    var guidedIndex by remember { mutableStateOf(-1) }
-    var levelsDone by remember { mutableStateOf(listOf<Int>()) }
-    var curriculumComplete by remember { mutableStateOf(false) }
-    var completedLevelShown by remember { mutableStateOf(0) }
-    var breathDone by remember { mutableStateOf(false) }
-    val stepsDoneThisRun = remember { mutableStateOf(setOf<Int>()) }
-    val currentLevelNum = GymCurriculum.currentLevel(levelsDone.toSet())
-    val levelInfo = GymCurriculum.levelByNumber(currentLevelNum)
-    val plan = remember(currentLevelNum) { GymCurriculum.dailyPlan(currentLevelNum) }
-    val guidedStep = if (guidedIndex in plan.indices) plan[guidedIndex] else null
-
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        levelsDone = gymProgress?.load()?.levelsDone ?: emptyList()
-    }
-    fun startGuided() {
-        guidedIndex = 0
-        curriculumComplete = false
-        stepsDoneThisRun.value = emptySet()
-        breathDone = false
-        val first = plan.first()
-        exercise = first.exercise
-        first.tonicHz?.let { tonicHz = it }
+    fun resetAttempt() {
         holdTracker.reset(); holdVerdict = null
         sargamCoach.reset(); sargamStep = null
         slideCoach.reset(); slideStep = null
         sustainTracker.reset(); sustainLongest = 0
+        sustainLogged = false
         beatOnsets = 0; beatAccuracy = 0f; beatVerdict = null
+        metronomeStartMs = 0L
+        beatJudge = VoiceGym.BeatJudge(periodMs = 750L, startMs = 0L)
         quickFireCoach.reset(); quickFireScore = 0; quickFireStreak = 0
-        quickFireRunning = false; quickFireRemainingMs = 60_000
-        players.stop()
+        quickFireRunning = false; quickFireRemainingMs = 60_000L
+        quickFireDeadlineMs = 0L
+        quickFireFinished = false; quickFireTarget = null
+        breathStart = -1L; breathNow = 0L; breathDone = false
+        tuneSaLogged = false; sargamLogged = false; lastSlideReps = 0
+        lastSample = null
+        attemptStartedAt = SystemClock.elapsedRealtime()
+    }
+    fun beginAttempt(nextExercise: GymExercise, nextTonic: Double? = null, playDrone: Boolean = false) {
+        stopAll()
+        resetAttempt()
+        exercise = nextExercise
+        nextTonic?.let { tonicHz = it }
+        listening = true
         if (micGranted) mic.start(context)
-        if (first.exercise == GymExercise.TUNE_SA) {
-            players.playTone(tonicHz)
+        if (playDrone && nextExercise == GymExercise.TUNE_SA) {
+            players.playTone(nextTonic ?: tonicHz)
             droneOn = true
-        } else {
-            droneOn = false
         }
     }
-    fun stopGuided() {
-        guidedIndex = -1
-        curriculumComplete = false
-        stepsDoneThisRun.value = emptySet()
+
+    // Read the latest state at disposal, not the values captured at first composition.
+    val latestStopAll by rememberUpdatedState { stopAll() }
+    DisposableEffect(saveQueue) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val writer = scope.launch {
+            for (request in saveRequests) {
+                saveQueue.flush()
+                withContext(Dispatchers.Main.immediate) {
+                    // A new result may have arrived after the disk write completed.
+                    saveState = saveQueue.snapshot()
+                }
+            }
+        }
+        writer.invokeOnCompletion { scope.cancel() }
+        onDispose {
+            latestStopAll()
+            saveRequests.close() // Drain final sustain/round results before the writer exits.
+        }
     }
+    DisposableEffect(mic) {
+        onDispose { mic.release() }
+    }
+    DisposableEffect(micGranted, listening) {
+        if (micGranted && listening) mic.start(context) else mic.stop()
+        onDispose { mic.stop() }
+    }
+    BackHandler { leaveAfterSaving(onBack) }
+
+    // The completed run remains visible until another run is explicitly started.
+    var guidedRun by remember { mutableStateOf<GuidedGymRun?>(null) }
+    val levelsDone = progress.levelsDone
+    val currentLevelNum = GymCurriculum.currentLevel(levelsDone.toSet())
+    val displayedLevel = guidedRun?.level ?: currentLevelNum
+    val levelInfo = GymCurriculum.levelByNumber(displayedLevel)
+    val plan = guidedRun?.plan ?: GymCurriculum.dailyPlan(currentLevelNum)
+    val guidedStep = guidedRun?.step
+    fun startGuided() {
+        val run = GuidedGymRun.start(currentLevelNum)
+        guidedRun = run
+        val first = run.step!!
+        beginAttempt(first.exercise, first.tonicHz, playDrone = true)
+    }
+    fun stopGuided() {
+        guidedRun = null
+        stopAll()
+        resetAttempt()
+    }
+
+    // Log at the moment of achievement, before an advancing step resets its coach.
     androidx.compose.runtime.LaunchedEffect(lastSample) {
         val sample = lastSample ?: return@LaunchedEffect
+        if (!listening || sample.atMs <= attemptStartedAt) return@LaunchedEffect
+        val day = java.time.LocalDate.now().toEpochDay()
         when (exercise) {
             GymExercise.TUNE_SA -> {
                 val cents = if (sample.voiced) VoiceGym.centsOff(sample.pitchHz, tonicHz) else 0.0
                 holdVerdict = holdTracker.onSample(sample.voiced, cents, dtMs = 40L)
+                if (holdVerdict?.passed == true && !tuneSaLogged) {
+                    recordProgress { GymProgressBook.withTuneSa(it, day) }
+                    tuneSaLogged = true
+                }
             }
             GymExercise.SARGAM -> {
                 sargamStep = sargamCoach.onSample(sample.voiced, sample.pitchHz, dtMs = 40L)
-            }            GymExercise.BEAT -> {
-                if (sample.onset && metronomeOn) {
+                if (sargamStep?.done == true && !sargamLogged) {
+                    recordProgress { GymProgressBook.withSargam(it, day) }
+                    sargamLogged = true
+                }
+            }
+            GymExercise.BEAT -> {
+                if (sample.onset && metronomeOn && sample.atMs >= metronomeStartMs) {
                     val verdict = beatJudge.verdictFor(sample.atMs)
                     beatVerdict = verdict
                     beatAccuracy = beatJudge.accuracy
                     beatOnsets = beatJudge.totalOnsets
+                    if (beatOnsets % 8 == 0) {
+                        val accuracy = beatAccuracy
+                        recordProgress { GymProgressBook.withBeat(it, day, accuracy) }
+                    }
                 }
             }
             GymExercise.QUICK_MATCH -> {
@@ -414,6 +525,11 @@ fun VoiceGymRoute(
             }
             GymExercise.SLIDE -> {
                 slideStep = slideCoach.onSample(sample.voiced, sample.pitchHz, dtMs = 40L)
+                val reps = slideStep?.reps ?: 0
+                if (reps > lastSlideReps) {
+                    recordProgress { GymProgressBook.withSlide(it, day, reps) }
+                    lastSlideReps = reps
+                }
             }
             GymExercise.HOLD_NOTE -> {
                 val cents = if (sample.voiced) VoiceGym.centsOff(sample.pitchHz, tonicHz) else 0.0
@@ -425,122 +541,66 @@ fun VoiceGymRoute(
     }
 
     // Quick Match round timer.
-    androidx.compose.runtime.LaunchedEffect(quickFireRunning, exercise) {
+    androidx.compose.runtime.LaunchedEffect(quickFireRunning, exercise, quickFireDeadlineMs) {
         if (!quickFireRunning || exercise != GymExercise.QUICK_MATCH) return@LaunchedEffect
-        while (quickFireRemainingMs > 0) {
-            delay(100)
-            quickFireRemainingMs = (quickFireRemainingMs - 100).coerceAtLeast(0)
-        }
-        quickFireRunning = false
-        players.stop()
-    }
-
-    // 4-4-4 breathing pacer.
-    androidx.compose.runtime.LaunchedEffect(breathStart) {
-        if (breathStart < 0) return@LaunchedEffect
-        while (true) {
-            val elapsed = SystemClock.elapsedRealtime() - breathStart
-            breathNow = elapsed
-            if (VoiceGym.BreathPacer.phaseAt(elapsed).done) {
-                breathStart = -1L
-                breathDone = true
+        val deadline = quickFireDeadlineMs
+        while (quickFireRunning && exercise == GymExercise.QUICK_MATCH && quickFireDeadlineMs == deadline) {
+            quickFireRemainingMs = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (quickFireRemainingMs == 0L) {
+                endQuickMatch(finished = true)
                 break
             }
             delay(100)
         }
     }
 
-    // Persist Voice Gym progress whenever an exercise is completed.
-    androidx.compose.runtime.LaunchedEffect(holdVerdict) {
-        if (holdVerdict?.passed == true && !tuneSaLogged) {
-            tuneSaLogged = true
-            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                gymProgress?.update { GymProgressBook.withTuneSa(it, todayEpochDay) }
+    // 4-4-4 breathing pacer.
+    androidx.compose.runtime.LaunchedEffect(breathStart) {
+        if (breathStart < 0) return@LaunchedEffect
+        val startedAt = breathStart
+        while (breathStart == startedAt) {
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            breathNow = elapsed
+            if (VoiceGym.BreathPacer.phaseAt(elapsed).done) {
+                breathStart = -1L
+                breathDone = true
+                val day = java.time.LocalDate.now().toEpochDay()
+                recordProgress { GymProgressBook.record(it, day) }
+                break
             }
-        }
-    }
-    androidx.compose.runtime.LaunchedEffect(sargamStep) {
-        if (sargamStep?.done == true && !sargamLogged) {
-            sargamLogged = true
-            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                gymProgress?.update { GymProgressBook.withSargam(it, todayEpochDay) }
-            }
-        }
-    }
-    androidx.compose.runtime.LaunchedEffect(quickFireRunning) {
-        if (quickFireWasRunning && !quickFireRunning && quickFireCoach.score > 0) {
-            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                gymProgress?.update { GymProgressBook.withQuickMatch(it, todayEpochDay, quickFireCoach.score) }
-            }
-        }
-        quickFireWasRunning = quickFireRunning
-    }
-    androidx.compose.runtime.LaunchedEffect(beatOnsets) {
-        if (beatOnsets > 0 && beatOnsets % 8 == 0) {
-            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                gymProgress?.update { GymProgressBook.withBeat(it, todayEpochDay, beatAccuracy) }
-            }
-        }
-    }
-    androidx.compose.runtime.LaunchedEffect(slideStep) {
-        val reps = slideStep?.reps ?: 0
-        if (reps > lastSlideReps) {
-            lastSlideReps = reps
-            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                gymProgress?.update { GymProgressBook.withSlide(it, todayEpochDay, reps) }
-            }
+            delay(100)
         }
     }
 
-    // Guided riyaaz: watch each step's pass signal and advance the plan.
+    // Guided riyaaz: consume only this attempt's result and retain its plan snapshot.
     androidx.compose.runtime.LaunchedEffect(
-        guidedStep, guidedIndex, holdVerdict, sargamStep, slideStep, sustainLongest,
-        beatOnsets, beatAccuracy, quickFireRunning, quickFireScore, breathDone,
+        guidedRun, holdVerdict, sargamStep, slideStep, sustainLongest,
+        beatOnsets, beatAccuracy, quickFireFinished, quickFireScore, breathDone,
     ) {
-        val step = guidedStep ?: return@LaunchedEffect
-        if (guidedIndex in stepsDoneThisRun.value) return@LaunchedEffect
-        val done = when (step.exercise) {
-            GymExercise.TUNE_SA -> holdVerdict?.passed == true
-            GymExercise.SARGAM -> sargamStep?.done == true
-            GymExercise.BEAT -> beatOnsets >= 8 && beatAccuracy >= 0.7f
-            GymExercise.QUICK_MATCH -> !quickFireRunning && quickFireScore >= 8
-            GymExercise.SLIDE -> (slideStep?.reps ?: 0) >= 2
-            GymExercise.HOLD_NOTE -> sustainLongest >= 6_000L
-            GymExercise.BREATH -> breathDone
-        }
-        if (!done) return@LaunchedEffect
-        stepsDoneThisRun.value = stepsDoneThisRun.value + guidedIndex
-        players.stop()
-        val nextIndex = guidedIndex + 1
-        if (nextIndex < plan.size) {
-            guidedIndex = nextIndex
-            val next = plan[nextIndex]
-            exercise = next.exercise
-            next.tonicHz?.let { tonicHz = it }
-            breathDone = false
-            holdTracker.reset(); holdVerdict = null
-            sargamCoach.reset(); sargamStep = null
-            slideCoach.reset(); slideStep = null
-            sustainTracker.reset(); sustainLongest = 0
-            beatOnsets = 0; beatAccuracy = 0f; beatVerdict = null
-            quickFireCoach.reset(); quickFireScore = 0; quickFireStreak = 0
-            quickFireRunning = false; quickFireRemainingMs = 60_000
-            breathStart = -1
-            players.stop()
-            if (micGranted) mic.start(context)
-            if (next.exercise == GymExercise.TUNE_SA) {
-                players.playTone(tonicHz)
-                droneOn = true
-            } else {
-                droneOn = false
-            }
+        val run = guidedRun ?: return@LaunchedEffect
+        val advanced = run.advance(
+            run.index,
+            GymStepResult(
+                tunePassed = holdVerdict?.passed == true,
+                sargamDone = sargamStep?.done == true,
+                beatOnsets = beatOnsets,
+                beatAccuracy = beatAccuracy,
+                quickMatchFinished = quickFireFinished,
+                quickMatchScore = quickFireScore,
+                slideReps = slideStep?.reps ?: 0,
+                sustainMs = sustainLongest,
+                breathDone = breathDone,
+            ),
+        )
+        if (advanced == run) return@LaunchedEffect
+        guidedRun = advanced
+        val next = advanced.step
+        if (next != null) {
+            beginAttempt(next.exercise, next.tonicHz, playDrone = true)
         } else {
-            levelsDone = gymProgress?.update {
-                GymProgressBook.completeLevel(it, todayEpochDay, currentLevelNum)
-            }?.levelsDone ?: levelsDone
-            completedLevelShown = currentLevelNum
-            curriculumComplete = true
-            guidedIndex = -1
+            stopAll()
+            val day = java.time.LocalDate.now().toEpochDay()
+            recordProgress { GymProgressBook.completeLevel(it, day, run.level) }
         }
     }
 
@@ -557,6 +617,38 @@ fun VoiceGymRoute(
                 body = "Beginner-friendly exercises: match a drone to sing in tune, climb the sargam ladder, and lock into the beat. Nothing is recorded — this is your private practice room.",
                 accent = SwaraColors.Gold,
             )
+            if (saveState.failure != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = SwaraColors.Card,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Practice progress could not be read or saved. Pending results are kept only while this screen is open; new levels are not unlocked until saving succeeds.",
+                            color = SwaraColors.Rose,
+                        )
+                        Button(
+                            onClick = { saveRequests.trySend(Unit) },
+                            enabled = !leaving,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Retry saving progress") }
+                        OutlinedButton(
+                            onClick = { stopAll(); onBack() },
+                            enabled = !leaving,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Leave — unsaved progress may be lost") }
+                    }
+                }
+            } else if (!saveState.hasStore) {
+                Text(
+                    "Session-only practice: progress is not saved when you leave this screen.",
+                    color = SwaraColors.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else if (saveState.pendingWrites > 0) {
+                Text("Saving practice progress…", color = SwaraColors.Muted)
+            }
             // Curriculum ladder: done / current / locked.
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -624,7 +716,7 @@ fun VoiceGymRoute(
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Today's Riyaaz · Level $currentLevelNum — ${levelInfo?.title}",
+                        text = "Today's Riyaaz · Level $displayedLevel — ${levelInfo?.title}",
                         style = MaterialTheme.typography.titleMedium,
                         color = SwaraColors.Ink,
                     )
@@ -633,9 +725,14 @@ fun VoiceGymRoute(
                         style = MaterialTheme.typography.bodySmall,
                         color = SwaraColors.Muted,
                     )
+                    Text(
+                        text = "Coaching milestones, not a validated assessment or singing certification. Use headphones so playback is less likely to affect the microphone estimate.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SwaraColors.Muted,
+                    )
                     plan.forEachIndexed { i, step ->
-                        val isDone = i < guidedIndex || (guidedIndex == -1 && i in stepsDoneThisRun.value)
-                        val isCurrent = guidedIndex == i
+                        val isDone = guidedRun?.let { i < it.index } == true
+                        val isCurrent = guidedRun?.index == i
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = if (isDone) "✓" else if (isCurrent) "→" else "○",
@@ -661,15 +758,45 @@ fun VoiceGymRoute(
                             }
                         }
                     }
+                    if (guidedStep != null) {
+                        val liveResult = GymStepResult(
+                            tunePassed = holdVerdict?.passed == true,
+                            sargamDone = sargamStep?.done == true,
+                            beatOnsets = beatOnsets,
+                            beatAccuracy = beatAccuracy,
+                            quickMatchFinished = quickFireFinished,
+                            quickMatchScore = quickFireScore,
+                            slideReps = slideStep?.reps ?: 0,
+                            sustainMs = sustainLongest,
+                            breathDone = breathDone,
+                        )
+                        val hint = GymCurriculum.coachingHint(guidedStep, liveResult)
+                        if (hint != null) {
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SwaraColors.Gold,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                     Button(
                         onClick = { if (guidedStep != null) stopGuided() else startGuided() },
+                        enabled = !leaving && (
+                            guidedRun?.complete != true ||
+                                (saveState.pendingWrites == 0 && saveState.failure == null)
+                            ),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (guidedStep != null) "Stop guided riyaaz" else "Start guided riyaaz")
+                        Text(
+                            if (guidedStep != null) "Stop guided riyaaz"
+                            else if (guidedRun?.complete == true) "Start Level $currentLevelNum practice"
+                            else "Start guided riyaaz",
+                        )
                     }
                 }
             }
-            if (curriculumComplete) {
+            if (guidedRun?.complete == true) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = SwaraColors.Gold.copy(alpha = 0.18f),
@@ -677,7 +804,17 @@ fun VoiceGymRoute(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "Level $completedLevelShown complete! 🎉 Level ${completedLevelShown + 1} is unlocked — keep the streak going!",
+                        text = when {
+                            saveState.failure != null ->
+                                "Practice targets reached, but progress has not been saved. Retry saving to finish this run."
+                            saveState.pendingWrites > 0 ->
+                                "Practice targets reached. Saving this run…"
+                            !saveState.hasStore ->
+                                "Level ${guidedRun!!.level} practice targets reached for this session. Progress is not saved."
+                            guidedRun!!.level in saveState.progress.levelsDone ->
+                                GymCurriculum.completionMessage(guidedRun!!.level)
+                            else -> "Practice targets reached. This level has not been saved as complete."
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = SwaraColors.Gold,
                         fontWeight = FontWeight.Bold,
@@ -696,9 +833,8 @@ fun VoiceGymRoute(
                     FilterChip(
                         selected = exercise == option,
                         onClick = {
-                            stopAll()
-                            exercise = option
-                            if (micGranted) mic.start(context)
+                            guidedRun = null
+                            beginAttempt(option)
                         },
                         label = { Text(option.label, maxLines = 1) },
                     )
@@ -716,9 +852,8 @@ fun VoiceGymRoute(
                         FilterChip(
                             selected = abs(tonicHz - hz) < 0.01,
                             onClick = {
-                                tonicHz = hz
-                                players.stop()
-                                droneOn = false
+                                guidedRun = null
+                                beginAttempt(exercise, hz)
                             },
                             label = { Text(label, maxLines = 1) },
                         )
@@ -750,6 +885,7 @@ fun VoiceGymRoute(
                     verdict = holdVerdict,
                     tonicHz = tonicHz,
                     onToggleDrone = {
+                        listening = true
                         if (droneOn) {
                             players.stop()
                             droneOn = false
@@ -759,9 +895,7 @@ fun VoiceGymRoute(
                         }
                     },
                     onReset = {
-                        holdTracker.reset()
-                        holdVerdict = null
-                        tuneSaLogged = false
+                        beginAttempt(exercise, tonicHz)
                     },
                 )
                 GymExercise.SARGAM -> SargamPanel(
@@ -770,12 +904,12 @@ fun VoiceGymRoute(
                     step = sargamStep,
                     targetHz = sargamCoach.currentTargetHz,
                     tonicHz = tonicHz,
-                    onHearTarget = { hz -> players.playTone(hz, seconds = 2.0, volume = 0.28f) },
+                    onHearTarget = { hz ->
+                        listening = true
+                        players.playTone(hz, seconds = 2.0, volume = 0.28f)
+                    },
                     onReset = {
-                        players.stop()
-                        sargamCoach.reset()
-                        sargamStep = null
-                        sargamLogged = false
+                        beginAttempt(exercise, tonicHz)
                     },
                 )
                 GymExercise.BEAT -> BeatPanel(
@@ -790,11 +924,15 @@ fun VoiceGymRoute(
                             metronomeOn = false
                         } else {
                             metronomeStartMs = SystemClock.elapsedRealtime() + 120L
+                            beatJudge = VoiceGym.BeatJudge(periodMs = 750L, startMs = metronomeStartMs)
+                            beatVerdict = null; beatAccuracy = 0f; beatOnsets = 0
+                            listening = true
                             players.playClicks(bpm = 80)
                             metronomeOn = true
                         }
                     },
                     onReset = {
+                        beatJudge = VoiceGym.BeatJudge(periodMs = 750L, startMs = metronomeStartMs)
                         beatVerdict = null
                         beatAccuracy = 0f
                         beatOnsets = 0
@@ -809,15 +947,17 @@ fun VoiceGymRoute(
                     micGranted = micGranted,
                     onToggle = {
                         if (quickFireRunning) {
-                            quickFireRunning = false
-                            players.stop()
+                            endQuickMatch(finished = false)
                         } else {
                             quickFireCoach.reset()
+                            quickFireFinished = false
                             quickFireScore = 0
                             quickFireStreak = 0
                             quickFireRemainingMs = 60_000
+                            quickFireDeadlineMs = SystemClock.elapsedRealtime() + 60_000L
                             quickFireTarget = quickFireCoach.currentTargetHz
                             quickFireRunning = true
+                            listening = true
                             players.playTone(quickFireCoach.currentTargetHz, seconds = 1.2, volume = 0.26f)
                         }
                     },
@@ -828,8 +968,7 @@ fun VoiceGymRoute(
                     micGranted = micGranted,
                     sample = lastSample,
                     onReset = {
-                        slideCoach.reset()
-                        slideStep = null
+                        beginAttempt(exercise, tonicHz)
                     },
                 )
                 GymExercise.HOLD_NOTE -> HoldNotePanel(
@@ -838,15 +977,18 @@ fun VoiceGymRoute(
                     micGranted = micGranted,
                     sample = lastSample,
                     onReset = {
-                        sustainTracker.reset()
-                        sustainLongest = 0L
+                        beginAttempt(exercise, tonicHz)
                     },
                 )
                 GymExercise.BREATH -> BreathPanel(
                     started = breathStart >= 0,
-                    elapsedMs = if (breathStart >= 0) breathNow else 0L,
-                    onStart = { breathStart = SystemClock.elapsedRealtime(); breathNow = 0L },
-                    onStop = { breathStart = -1L },
+                    elapsedMs = breathNow,
+                    onStart = {
+                        breathDone = false
+                        breathNow = 0L
+                        breathStart = SystemClock.elapsedRealtime()
+                    },
+                    onStop = { breathStart = -1L; breathNow = 0L; breathDone = false },
                 )
             }
 
@@ -867,12 +1009,20 @@ fun VoiceGymRoute(
                         style = MaterialTheme.typography.bodyMedium,
                         color = SwaraColors.Muted,
                     )
-                    Button(onClick = onBookClass, modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { leaveAfterSaving(onBookClass) },
+                        enabled = !leaving,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text("Book a class", maxLines = 1)
                     }
                 }
             }
-            OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(copy.back) }
+            OutlinedButton(
+                onClick = { leaveAfterSaving(onBack) },
+                enabled = !leaving,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (leaving) "Saving…" else copy.back) }
         }
     }
 }
@@ -896,15 +1046,38 @@ private fun TuneSaPanel(
             style = MaterialTheme.typography.bodyMedium,
             color = SwaraColors.Muted,
         )
-        CentsMeter(sample?.let { if (it.displayVoiced) VoiceGym.centsOff(it.pitchHz, tonicHz) else null })
+        val liveCents = sample?.let { if (it.displayVoiced) VoiceGym.centsOff(it.pitchHz, tonicHz) else null }
+        CentsMeter(liveCents)
+        Text(
+            text = when {
+                liveCents == null -> "Sing into the mic — the meter moves when voice is detected."
+                abs(liveCents) <= 35 -> "In the green band — keep holding."
+                liveCents > 35 -> "A little sharp — ease the pitch down toward Sa."
+                else -> "A little flat — lift the pitch up toward Sa."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = when {
+                liveCents == null -> SwaraColors.Muted
+                abs(liveCents) <= 35 -> SwaraColors.Teal
+                else -> SwaraColors.Gold
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
         verdict?.let { v ->
             HoldBar(holdMs = v.holdMs, targetMs = v.holdTargetMs)
             if (v.passed) {
                 Text(
-                    "Held steady — that is singing in tune! ⭐",
+                    "Practice target reached — the mic estimate stayed near Sa.",
                     color = SwaraColors.Teal,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if ((v.bestAbsCents ?: 999.0) > 50) {
+                Text(
+                    "Not locking yet — start the drone, match it, then hold without sliding.",
+                    color = SwaraColors.Muted,
+                    style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

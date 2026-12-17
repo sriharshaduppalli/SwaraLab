@@ -23,6 +23,7 @@ import com.swaralab.domain.port.RenderEngine
 import com.swaralab.domain.port.SessionRepository
 import com.swaralab.domain.port.SessionSummary
 import com.swaralab.domain.port.TakeControl
+import com.swaralab.domain.port.TakeConversion
 import com.swaralab.domain.time.SystemClock
 import com.swaralab.domain.usecase.AddVoicePart
 import com.swaralab.domain.usecase.CommitRecordedTake
@@ -32,6 +33,7 @@ import com.swaralab.domain.usecase.LoadSession
 import com.swaralab.domain.usecase.PreferRecordedClip
 import com.swaralab.domain.usecase.RenameSession
 import com.swaralab.domain.usecase.RestoreSession
+import com.swaralab.domain.usecase.SaveTake
 import com.swaralab.domain.usecase.SplitRecordedClip
 import com.swaralab.domain.usecase.TrimRecordedClip
 import com.swaralab.domain.usecase.UpdateGear
@@ -45,6 +47,7 @@ import com.swaralab.domain.usecase.UpdateTrackMix
 import com.swaralab.domain.usecase.UpdateVocalPreset
 import com.swaralab.domain.usecase.UpdateVocalSyncOffset
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +63,8 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -155,7 +160,7 @@ class StudioViewModelTest {
         }
     }
 
-    private fun createViewModel(): StudioViewModel {
+    private fun createViewModel(conversion: TakeConversion? = null): StudioViewModel {
         return StudioViewModel(
             sessionId = session.id,
             projectsDir = projectsDir,
@@ -166,6 +171,7 @@ class StudioViewModelTest {
             updateLyrics = UpdateLyrics(reducer, repo, UuidIdGenerator()),
             addVoicePart = AddVoicePart(reducer, repo),
             commitRecordedTake = CommitRecordedTake(reducer, repo),
+            saveTake = SaveTake(CommitRecordedTake(reducer, repo), conversion = conversion, projectsRoot = projectsDir),
             deleteRecordedClip = DeleteRecordedClip(reducer, repo),
             importBackingTrack = ImportBackingTrack(reducer, repo),
             updatePublish = UpdatePublishSettings(reducer, repo),
@@ -268,6 +274,188 @@ class StudioViewModelTest {
         }
     }
 
+    @Test
+    fun retakeSavesOriginalThroughKeepPathBeforeRecoverAndRearmsAtLine() = runBlocking {
+        val converted = mutableListOf<String>()
+        val vm = createViewModel(object : TakeConversion {
+            override fun enqueueDryAac(sessionId: String, takeId: String, wavAbsolutePath: String, aacAbsolutePath: String) {
+                converted += takeId
+            }
+        })
+        awaitUi(vm) { it != null }
+        val pending = recordForReview(vm)
+        audio.onRecover = {
+            assertEquals(listOf(pending.finished.takeId), converted)
+            assertNull(vm.pendingKeep.value)
+        }
+        vm.retakeLine(600L, 1200L)
+        val ready = awaitUi(vm) { it?.punchStartMs == 600L && vm.pendingKeep.value == null }!!
+        assertEquals(1200L, ready.punchEndMs)
+        assertEquals(600L, audio.state.value.positionMs)
+        assertEquals(600L, audio.lastArm?.punchStartMs)
+        assertEquals(1200L, audio.lastArm?.punchEndMs)
+        val original = repo.load(session.id)!!.tracks.flatMap { it.clips }.single()
+        assertEquals(pending.finished.relativePath, original.sourceRelativePath)
+        assertEquals(2400L, original.durationMs)
+        assertTrue(original.active)
+        assertEquals(1, audio.recoverCount)
+    }
+
+    @Test
+    fun retakeAddsOriginalPunchOffsetOnceAndClipsToRecordedDuration() = runBlocking {
+        val vm = createViewModel()
+        awaitUi(vm) { it != null }
+        vm.seekReady(5000L)
+        recordForReview(vm)
+        // Even if transport moved during review, the pending take owns its timeline offset.
+        vm.seekReady(9000L)
+        vm.retakeLine(300L, 9000L)
+        val ready = awaitUi(vm) { it?.punchStartMs == 5300L && vm.pendingKeep.value == null }!!
+        assertEquals(7400L, ready.punchEndMs)
+        assertEquals(5300L, audio.state.value.positionMs)
+        assertEquals(5300L, audio.lastArm?.punchStartMs)
+        assertEquals(5000L, repo.load(session.id)!!.tracks.flatMap { it.clips }.single().timelineStartMs)
+    }
+
+    @Test
+    fun savedReplacementPreservesOriginalHeadAndTail() = runBlocking {
+        val vm = createViewModel()
+        awaitUi(vm) { it != null }
+        val original = recordForReview(vm)
+        vm.retakeLine(600L, 1200L)
+        awaitUi(vm) { it?.punchStartMs == 600L && vm.pendingKeep.value == null }
+        audio.nextTake = FinishedTake("media/takes/replacement.wav", 600L, 0.42f, takeId = "replacement")
+        recordForReview(vm)
+        vm.keepPendingTake()
+        awaitUi(vm) { vm.pendingKeep.value == null && it?.takes?.size == 4 }
+        val active = repo.load(session.id)!!.tracks.flatMap { it.clips }.filter { it.active }.sortedBy { it.timelineStartMs }
+        assertEquals(listOf(0L, 600L, 1200L), active.map { it.timelineStartMs })
+        assertEquals(listOf(600L, 600L, 1200L), active.map { it.durationMs })
+        assertEquals(listOf(original.finished.relativePath, audio.nextTake.relativePath, original.finished.relativePath), active.map { it.sourceRelativePath })
+        assertEquals(1200L, active.last().sourceInMs)
+    }
+
+    @Test
+    fun firstLineReplacementPreservesTailAndRepeatedRetakePreservesEarlierAudio() = runBlocking {
+        val vm = createViewModel()
+        awaitUi(vm) { it != null }
+        val original = recordForReview(vm)
+        vm.retakeLine(0L, 600L)
+        awaitUi(vm) { vm.pendingKeep.value == null && it?.punchEndMs == 600L }
+        audio.nextTake = FinishedTake("media/takes/first.wav", 900L, 0.42f, takeId = "first")
+        val first = recordForReview(vm)
+        // Auto-stop overshoot is retained in the source, not used as a replacement window.
+        vm.retakeLine(700L, 900L)
+        assertSame(first, vm.pendingKeep.value)
+        vm.retakeLine(200L, 900L)
+        awaitUi(vm) { vm.pendingKeep.value == null && it?.punchStartMs == 200L }
+        assertEquals(600L, vm.ui.value!!.punchEndMs)
+        audio.nextTake = FinishedTake("media/takes/second.wav", 400L, 0.42f, takeId = "second")
+        recordForReview(vm)
+        vm.keepPendingTake()
+        awaitUi(vm) { vm.pendingKeep.value == null && it?.punchEndMs == 0L }
+        val audible = repo.load(session.id)!!.tracks.flatMap { it.clips }
+            .filter { it.active && it.preferred }.sortedBy { it.timelineStartMs }
+        assertEquals(listOf(0L, 200L, 600L), audible.map { it.timelineStartMs })
+        assertEquals(listOf(200L, 400L, 1800L), audible.map { it.durationMs })
+        assertEquals(listOf("media/takes/first.wav", "media/takes/second.wav", original.finished.relativePath), audible.map { it.sourceRelativePath })
+        assertEquals(600L, audible.last().sourceInMs)
+    }
+
+    @Test
+    fun failedConversionDuringRetakeCanRetryWithoutDuplicatingOriginalClip() = runBlocking {
+        var fail = true
+        val vm = createViewModel(object : TakeConversion {
+            override fun enqueueDryAac(sessionId: String, takeId: String, wavAbsolutePath: String, aacAbsolutePath: String) {
+                if (fail) throw java.io.IOException("Injected enqueue failure")
+            }
+        })
+        awaitUi(vm) { it != null }
+        val pending = recordForReview(vm)
+        vm.retakeLine(600L, 1200L)
+        assertSame(pending, vm.pendingKeep.value)
+        assertEquals(1, repo.load(session.id)!!.tracks.flatMap { it.clips }.size)
+        assertEquals(0, audio.recoverCount)
+        fail = false
+        vm.retakeLine(600L, 1200L)
+        awaitUi(vm) { vm.pendingKeep.value == null && it?.punchStartMs == 600L }
+        assertEquals(1, repo.load(session.id)!!.tracks.flatMap { it.clips }.size)
+        assertEquals(1, audio.recoverCount)
+    }
+
+    @Test
+    fun rejectedSaveLeavesOriginalPendingAndDoesNotRecover() = runBlocking {
+        val vm = createViewModel()
+        awaitUi(vm) { it != null }
+        val pending = recordForReview(vm)
+        repo.delete(session.id)
+        vm.retakeLine(600L, 1200L)
+        assertSame(pending, vm.pendingKeep.value)
+        assertEquals(0, audio.recoverCount)
+        assertTrue(vm.ui.value!!.stageNote!!.contains("Could not save"))
+    }
+
+    @Test
+    fun failedSaveCanBeRetriedWithoutDiscardingReview() = runBlocking {
+        val vm = createViewModel()
+        awaitUi(vm) { it != null }
+        val pending = recordForReview(vm)
+        repo.failSaves = true
+        vm.retakeLine(600L, 1200L)
+        assertSame(pending, vm.pendingKeep.value)
+        assertEquals(0, audio.recoverCount)
+        repo.failSaves = false
+        vm.retakeLine(600L, 1200L)
+        awaitUi(vm) { vm.pendingKeep.value == null && it?.punchStartMs == 600L }
+        assertEquals(1, repo.load(session.id)!!.tracks.flatMap { it.clips }.size)
+    }
+
+    @Test
+    fun invalidOrRepeatedRetakeDoesNotLoseOrResaveOriginal() = runBlocking {
+        val vm = createViewModel()
+        awaitUi(vm) { it != null }
+        val pending = recordForReview(vm)
+        vm.retakeLine(3000L, 4000L)
+        assertSame(pending, vm.pendingKeep.value)
+        assertEquals(0, audio.recoverCount)
+        vm.retakeLine(0L, 600L)
+        awaitUi(vm) { vm.pendingKeep.value == null && it?.punchEndMs == 600L }
+        vm.retakeLine(0L, 600L)
+        assertEquals(1, audio.recoverCount)
+        assertEquals(1, repo.load(session.id)!!.tracks.flatMap { it.clips }.size)
+    }
+
+    @Test
+    fun repeatedRetakeAndDiscardCannotRaceAnInFlightSave() = runBlocking {
+        val vm = createViewModel()
+        awaitUi(vm) { it != null }
+        val pending = recordForReview(vm)
+        val gate = CompletableDeferred<Unit>()
+        repo.saveGate = gate
+        vm.retakeLine(600L, 1200L)
+        vm.retakeLine(1200L, 1800L)
+        vm.discardPendingTake()
+        vm.retryPendingTake()
+        assertSame(pending, vm.pendingKeep.value)
+        assertEquals(0, audio.recoverCount)
+        gate.complete(Unit)
+        awaitUi(vm) { vm.pendingKeep.value == null && it?.punchStartMs == 600L }
+        assertEquals(1, audio.recoverCount)
+        assertEquals(1, repo.load(session.id)!!.tracks.flatMap { it.clips }.size)
+    }
+
+    private suspend fun recordForReview(vm: StudioViewModel): PendingKeepTake {
+        vm.toggleRecording()
+        withTimeout(3_000L) {
+            while (audio.state.value.status != EngineStatus.RECORDING) kotlinx.coroutines.delay(20L)
+        }
+        vm.toggleRecording()
+        return withTimeout(3_000L) {
+            while (vm.pendingKeep.value == null || vm.pendingKeep.value!!.analyzing) kotlinx.coroutines.delay(20L)
+            vm.pendingKeep.value!!
+        }
+    }
+
     private suspend fun awaitUi(vm: StudioViewModel, predicate: (StudioUi?) -> Boolean): StudioUi? {
         return withTimeout(3_000L) {
             while (!predicate(vm.ui.value)) {
@@ -279,7 +467,11 @@ class StudioViewModelTest {
 
     private class InMemorySessionRepository : SessionRepository {
         private val map = LinkedHashMap<String, SessionDocument>()
+        var failSaves = false
+        var saveGate: CompletableDeferred<Unit>? = null
         override suspend fun save(document: SessionDocument) {
+            check(!failSaves) { "Injected save failure" }
+            saveGate?.await()
             map[document.id] = document
         }
 
@@ -305,8 +497,13 @@ class StudioViewModelTest {
         private val errs = MutableSharedFlow<AudioEngineError>(extraBufferCapacity = 4)
         override val state: StateFlow<AudioEngineState> = states.asStateFlow()
         override val errors: SharedFlow<AudioEngineError> = errs.asSharedFlow()
+        var nextTake = FinishedTake(relativePath = "media/takes/take-1.wav", durationMs = 2_400L, peak = 0.42f, takeId = "take-1")
+        var lastArm: ArmRequest? = null
+        var recoverCount = 0
+        var onRecover: (() -> Unit)? = null
 
         override suspend fun arm(request: ArmRequest): MonitorDecision {
+            lastArm = request
             states.value = states.value.copy(
                 status = EngineStatus.ARMED,
                 sessionId = request.sessionId,
@@ -323,7 +520,13 @@ class StudioViewModelTest {
 
         override suspend fun stopTake(): FinishedTake? {
             states.value = states.value.copy(status = EngineStatus.ARMED, liveTakeId = null)
-            return FinishedTake(relativePath = "media/takes/take-1.wav", durationMs = 2_400L, peak = 0.42f, takeId = "take-1")
+            return nextTake
+        }
+
+        override fun recover() {
+            recoverCount += 1
+            onRecover?.invoke()
+            disarm() // Real recover may reset the transport to zero.
         }
 
         override fun seekTake(positionMs: Long) {

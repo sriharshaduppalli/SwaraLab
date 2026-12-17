@@ -609,7 +609,7 @@ fun StudioRoute(
                     buildString {
                         if (pending.silent) append("That pass was almost silent. ")
                         append(copy.keepTakeBody)
-                        pending.score?.let { append(" Score ${it.toInt()} of 100.") }
+                        pending.score?.let { append(" Vocal indicators ${it.toInt()}/100; not a song-match score.") }
                     },
                 )
             },

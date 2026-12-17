@@ -141,6 +141,7 @@ import com.swaralab.domain.port.userMessage
 import kotlinx.coroutines.flow.combine
 import com.swaralab.domain.edit.SnapshotEditCommand
 import com.swaralab.domain.edit.UndoManager
+import com.swaralab.domain.command.SessionEdit
 import com.swaralab.domain.usecase.AddVoicePart
 import com.swaralab.domain.usecase.CleanUnusedTakes
 import com.swaralab.domain.usecase.CommitRecordedTake
@@ -172,6 +173,7 @@ import com.swaralab.ui.LocalAppCopy
 import com.swaralab.ui.SwaraColors
 import com.swaralab.ui.studioAtmosphere
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -365,6 +367,7 @@ class StudioViewModel(
     val canRedo = undoManager.canRedo
     private var restoredPlayhead = false
     private var playheadJob: Job? = null
+    private var savingPendingTake = false
 
     private suspend fun captureEdit(description: String, block: suspend () -> Unit) {
         val before = loadSession(sessionId) ?: return
@@ -778,8 +781,17 @@ class StudioViewModel(
 
     fun keepPendingTake(then: (() -> Unit)? = null) {
         viewModelScope.launch {
-            val pending = pendingKeepState.value ?: return@launch
-            val current = uiState.value ?: return@launch
+            if (savePendingTake()) then?.invoke()
+        }
+    }
+
+    /** Retakes and Keep share the same persistence path; a failed save must retain review audio. */
+    private suspend fun savePendingTake(): Boolean {
+        val pending = pendingKeepState.value ?: return false
+        val current = uiState.value ?: return false
+        if (savingPendingTake || pending.analyzing) return false
+        savingPendingTake = true
+        try {
             val videoPath = SessionLayout.performanceVideo(pending.finished.takeId)
             val videoFile = File(File(projectsDir, sessionId), videoPath)
             val take = if (videoFile.isFile) {
@@ -787,8 +799,9 @@ class StudioViewModel(
             } else {
                 pending.finished
             }
-            captureEdit(if (pending.punchStartMs > 0L) "Punch-in" else "Keep take") {
-                saveTake(
+            var saved: SessionEdit? = null
+            captureEdit(if (pending.punchEndMs > pending.punchStartMs || pending.punchStartMs > 0L) "Punch-in" else "Keep take") {
+                saved = saveTake(
                     sessionId = sessionId,
                     trackId = current.selectedPartId,
                     take = take,
@@ -798,6 +811,11 @@ class StudioViewModel(
                     title = current.title,
                 )
             }
+            if (saved !is SessionEdit.Applied) {
+                stageNote = "Could not save this take. It is still here for review; try Keep again."
+                uiState.value = uiState.value?.copy(stageNote = stageNote)
+                return false
+            }
             analytics.log(
                 AnalyticsEvent.RECORDING_SAVED,
                 mapOf(
@@ -805,9 +823,9 @@ class StudioViewModel(
                     "duration_ms" to take.durationMs.toString(),
                 ),
             )
-            val punchNote = if (pending.punchStartMs > 0L) {
+            val punchNote = if (pending.punchStartMs > 0L || pending.punchEndMs > pending.punchStartMs) {
                 if (pending.punchEndMs > pending.punchStartMs) {
-                    " That window was replaced. The rest of the take stayed."
+                    " The recorded portion of that window was replaced. The rest of the take stayed."
                 } else {
                     " First half stayed in the mix."
                 }
@@ -824,7 +842,15 @@ class StudioViewModel(
             punchEndMs = 0L
             pendingKeepState.value = null
             refresh()
-            then?.invoke()
+            return true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            stageNote = "Could not finish saving this take. It is still here for review."
+            uiState.value = uiState.value?.copy(stageNote = stageNote)
+            return false
+        } finally {
+            savingPendingTake = false
         }
     }
 
@@ -1028,17 +1054,30 @@ class StudioViewModel(
         uiState.value = uiState.value?.copy(punchStartMs = 0L, punchEndMs = 0L)
     }
 
-    /** From the review report: re-sing just one lyric line. Sets the punch window and re-arms. */
+    /** Review windows are take-relative. Save the original before preparing its replacement. */
     fun retakeLine(startMs: Long, endMs: Long) {
         viewModelScope.launch {
-            pendingKeepState.value = null
-            punchStartMs = startMs.coerceAtLeast(0L)
-            punchEndMs = endMs.coerceAtLeast(punchStartMs + 250L)
+            val pending = pendingKeepState.value ?: return@launch
+            if (pending.analyzing || savingPendingTake || audio.state.value.status.isLive()) return@launch
+            val from = startMs.coerceAtLeast(0L)
+            val keptDuration = if (pending.punchEndMs > pending.punchStartMs) {
+                minOf(pending.finished.durationMs, pending.punchEndMs - pending.punchStartMs)
+            } else {
+                pending.finished.durationMs
+            }
+            val until = endMs.coerceAtMost(keptDuration)
+            if (until <= from) return@launch
+            val timelineStart = pending.punchStartMs + from
+            val timelineEnd = pending.punchStartMs + until
+            if (!savePendingTake()) return@launch
+            punchStartMs = timelineStart
+            punchEndMs = timelineEnd
             punchAutoStopped = false
-            audio.seekTake(punchStartMs)
             audio.recover()
-            stageNote = "Line punch-in set ${formatDuration(punchStartMs)}–${formatDuration(punchEndMs)}. Tap Sing to re-sing just that line."
+            audio.seekTake(punchStartMs)
+            stageNote = "Original saved. Line punch-in set ${formatDuration(punchStartMs)}–${formatDuration(punchEndMs)}. Tap Sing to re-sing that window."
             uiState.value = uiState.value?.copy(punchStartMs = punchStartMs, punchEndMs = punchEndMs, stageNote = stageNote)
+            refresh()
         }
     }
 
@@ -1291,16 +1330,25 @@ class StudioViewModel(
                 if (finished != null) {
                     val wav = File(File(projectsDir, sessionId), finished.relativePath)
                     val silent = finished.peak < 0.012f || finished.durationMs < 400L
-                    pendingKeepState.value = PendingKeepTake(
+                    val reviewing = PendingKeepTake(
                         finished = finished.copy(aacRelativePath = SessionLayout.takeAac(finished.takeId)),
                         punchStartMs = punchStartMs,
                         punchEndMs = punchEndMs,
                         silent = silent,
                         analyzing = true,
                     )
+                    pendingKeepState.value = reviewing
                     val detailed = withContext(Dispatchers.IO) {
-                        PitchScorer.detailed(wav, current.lines, punchStartMs)
+                        PitchScorer.detailed(
+                            wav,
+                            current.lines,
+                            reviewing.punchStartMs,
+                            keyName = current.keyName,
+                            scaleMode = current.scaleMode,
+                        )
                     }
+                    // Discard/retry may have replaced this review while analysis was running.
+                    if (pendingKeepState.value !== reviewing) return@launch
                     val score = detailed.overall
                     analytics.log(
                         AnalyticsEvent.KARAOKE_COMPLETED,
@@ -1311,8 +1359,8 @@ class StudioViewModel(
                     )
                     pendingKeepState.value = PendingKeepTake(
                         finished = finished.copy(score = score, aacRelativePath = SessionLayout.takeAac(finished.takeId)),
-                        punchStartMs = punchStartMs,
-                        punchEndMs = punchEndMs,
+                        punchStartMs = reviewing.punchStartMs,
+                        punchEndMs = reviewing.punchEndMs,
                         silent = silent,
                         score = score,
                         detailed = detailed,
@@ -1321,7 +1369,7 @@ class StudioViewModel(
                     stageNote = if (finished.peak < 0.012f) {
                         "That pass was almost silent. Keep it only if you meant to."
                     } else {
-                        "Keep this take, or discard and sing again. Score ${score.toInt()}."
+                        "Keep this take, or discard and sing again. Vocal indicators ${score.toInt()}/100 — not a song-match score."
                     }
                 } else {
                     stageNote = "Take stopped."
@@ -1643,6 +1691,7 @@ class StudioViewModel(
 
     fun retryPendingTake() {
         viewModelScope.launch {
+            if (savingPendingTake) return@launch
             val pending = pendingKeepState.value ?: return@launch
             val start = pending.punchStartMs
             val end = pending.punchEndMs
@@ -1669,6 +1718,7 @@ class StudioViewModel(
 
     fun discardPendingTake() {
         viewModelScope.launch {
+            if (savingPendingTake) return@launch
             val pending = pendingKeepState.value ?: return@launch
             withContext(Dispatchers.IO) {
                 runCatching { File(File(projectsDir, sessionId), pending.finished.relativePath).delete() }

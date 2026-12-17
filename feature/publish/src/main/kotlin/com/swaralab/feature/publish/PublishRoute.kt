@@ -2,7 +2,6 @@ package com.swaralab.feature.publish
 
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -42,6 +41,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -56,7 +58,6 @@ import com.swaralab.domain.port.AudioEngine
 import com.swaralab.domain.layout.SessionLayout
 import com.swaralab.domain.port.ExportKind
 import com.swaralab.domain.port.StemSelection
-import com.swaralab.domain.port.ExportRequest
 import com.swaralab.domain.port.ExportResult
 import com.swaralab.domain.port.RenderEngine
 import com.swaralab.domain.port.InvitePack
@@ -71,12 +72,18 @@ import com.swaralab.ui.LocalAppCopy
 import com.swaralab.ui.PageHero
 import com.swaralab.ui.SwaraColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
@@ -115,6 +122,7 @@ data class PublishUi(
     val clipDurationSec: Int = 0,
     val clipStartSec: Int = 0,
     val totalDurationSec: Int = 180,
+    val previewLoading: Boolean = false,
 )
 
 class PublishViewModel(
@@ -135,6 +143,9 @@ class PublishViewModel(
     private var exportedMime: String = "audio/wav"
     private var status: String? = null
     private var sliderSaveJob: Job? = null
+    private var previewJob: Job? = null
+    private val settingsMutex = Mutex()
+    private var previewGeneration = 0L
 
     init {
         refresh()
@@ -142,17 +153,18 @@ class PublishViewModel(
 
     fun select(target: PublishTarget) {
         val current = uiState.value ?: return
+        if (current.busy) return
         exportedRelativePath = null
-        uiState.value = current.copy(target = target, exportedRelativePath = null, status = null)
+        status = null
+        uiState.value = current.copy(target = target, exportedRelativePath = null, exportedFileName = null, status = null)
         viewModelScope.launch {
-            updatePublish(sessionId, target)
-            status = null
-            refresh()
+            settingsMutex.withLock { updatePublish(sessionId, target) }
         }
     }
 
     fun setTrackGain(trackId: String, gainDb: Float) {
         val current = uiState.value ?: return
+        if (current.busy) return
         val updatedTracks = current.tracks.map {
             if (it.id == trackId) it.copy(gainDb = gainDb) else it
         }
@@ -163,6 +175,7 @@ class PublishViewModel(
 
     fun setTrackPan(trackId: String, pan: Float) {
         val current = uiState.value ?: return
+        if (current.busy) return
         val updatedTracks = current.tracks.map {
             if (it.id == trackId) it.copy(pan = pan.coerceIn(-1f, 1f)) else it
         }
@@ -173,6 +186,7 @@ class PublishViewModel(
 
     fun toggleTrackSolo(trackId: String) {
         val current = uiState.value ?: return
+        if (current.busy) return
         val row = current.tracks.firstOrNull { it.id == trackId } ?: return
         val nextSolo = !row.solo
         val updatedTracks = current.tracks.map {
@@ -185,6 +199,7 @@ class PublishViewModel(
 
     fun toggleTrackMute(trackId: String) {
         val current = uiState.value ?: return
+        if (current.busy) return
         val row = current.tracks.firstOrNull { it.id == trackId } ?: return
         val nextMute = !row.mute
         val updatedTracks = current.tracks.map {
@@ -197,6 +212,7 @@ class PublishViewModel(
 
     fun setSyncOffset(offsetMs: Float) {
         val current = uiState.value ?: return
+        if (current.busy) return
         exportedRelativePath = null
         uiState.value = current.copy(syncOffsetMs = offsetMs, exportedRelativePath = null)
         scheduleSliderSave()
@@ -204,6 +220,7 @@ class PublishViewModel(
 
     fun setClipWindow(durationSec: Int, startSec: Int = uiState.value?.clipStartSec ?: 0) {
         val current = uiState.value ?: return
+        if (current.busy) return
         val maxStart = (current.totalDurationSec - durationSec).coerceAtLeast(0)
         exportedRelativePath = null
         uiState.value = current.copy(
@@ -230,6 +247,7 @@ class PublishViewModel(
         pitchSpeed: Float = uiState.value?.chain?.pitchSpeed ?: 0.45f,
     ) {
         val current = uiState.value ?: return
+        if (current.busy) return
         val updatedChain = current.chain.copy(
             preset = VocalPreset.CUSTOM,
             reverb = reverb,
@@ -254,8 +272,9 @@ class PublishViewModel(
 
     fun setPreviewDry(dry: Boolean) {
         val current = uiState.value ?: return
+        if (current.busy) return
         uiState.value = current.copy(previewDry = dry)
-        viewModelScope.launch { playCurrentPreview() }
+        playCurrentPreview()
     }
 
     private fun scheduleSliderSave() {
@@ -263,178 +282,149 @@ class PublishViewModel(
         sliderSaveJob = viewModelScope.launch {
             delay(320L)
             flushSlidersToDisk()
-            if (uiState.value?.previewDry == false && audio.state.value.playingRelativePath == "preview-mix") {
+            if (uiState.value?.previewDry == false &&
+                (uiState.value?.previewLoading == true || audio.state.value.playingRelativePath == "preview-mix")
+            ) {
                 playCurrentPreview(maxDurationMs = 25_000L)
             }
         }
     }
 
     private suspend fun flushSlidersToDisk() {
-        val snap = uiState.value ?: return
-        for (row in snap.tracks) {
-            updateTrackMix(sessionId, row.id, row.gainDb, row.mute, solo = row.solo, pan = row.pan)
-        }
-        updateVocalSyncOffset(sessionId, snap.syncOffsetMs.toDouble())
-        if (snap.chain.preset == VocalPreset.CUSTOM) {
-            updateVocalChain(
-                id = sessionId,
-                reverb = snap.chain.reverb,
-                delay = snap.chain.delay,
-                compression = snap.chain.compression,
-                denoise = snap.chain.denoise,
-                backingDuckDb = snap.chain.backingDuckDb,
-                deEss = snap.chain.deEss,
-                tone = snap.chain.tone,
-                pitchCorrect = snap.chain.pitchCorrect,
-                fadeOut = snap.chain.fadeOut,
-                thicken = snap.chain.thicken,
-                effectAmount = snap.chain.effectAmount,
-                breathReduction = snap.chain.breathReduction,
-                noiseGate = snap.chain.noiseGate,
-                pitchSpeed = snap.chain.pitchSpeed,
-            )
-        }
+        // The ViewModel owns the save, not the preview/debounce job awaiting it.
+        // Stop/background or a newer slider value may cancel that waiter, but
+        // must not interrupt a partially persisted set of track/chain settings.
+        viewModelScope.async {
+            settingsMutex.withLock {
+                // Snapshot after acquiring the lock: queued saves use the latest
+                // edits and cannot overwrite a newer completed save with stale UI.
+                val snap = uiState.value ?: return@withLock
+                for (row in snap.tracks) {
+                    updateTrackMix(sessionId, row.id, row.gainDb, row.mute, solo = row.solo, pan = row.pan)
+                }
+                updateVocalSyncOffset(sessionId, snap.syncOffsetMs.toDouble())
+                if (snap.chain.preset == VocalPreset.CUSTOM) {
+                    updateVocalChain(
+                        id = sessionId,
+                        reverb = snap.chain.reverb,
+                        delay = snap.chain.delay,
+                        compression = snap.chain.compression,
+                        denoise = snap.chain.denoise,
+                        backingDuckDb = snap.chain.backingDuckDb,
+                        deEss = snap.chain.deEss,
+                        tone = snap.chain.tone,
+                        pitchCorrect = snap.chain.pitchCorrect,
+                        fadeOut = snap.chain.fadeOut,
+                        thicken = snap.chain.thicken,
+                        effectAmount = snap.chain.effectAmount,
+                        breathReduction = snap.chain.breathReduction,
+                        noiseGate = snap.chain.noiseGate,
+                        pitchSpeed = snap.chain.pitchSpeed,
+                    )
+                }
+            }
+        }.await()
     }
 
     fun hearShareLoudness() {
         val current = uiState.value ?: return
+        if (current.busy) return
         uiState.value = current.copy(previewDry = false)
         playCurrentPreview()
     }
 
     /** The booth's Play/Stop button: stop must be instant, never wait on a re-render. */
     fun togglePreviewPlayback() {
-        if (audio.state.value.playingRelativePath != null) {
-            // Invalidate any preview render still in flight so a finished
-            // render cannot start playback the user just stopped.
-            previewGeneration.incrementAndGet()
-            audio.stopPlayback()
+        if (uiState.value?.previewLoading == true || audio.state.value.playingRelativePath != null) {
+            stopPreview()
             return
         }
         playCurrentPreview()
     }
 
-    private val previewGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    private fun stopPreview() {
+        previewGeneration++
+        previewJob?.cancel()
+        previewJob = null
+        uiState.value = uiState.value?.copy(previewLoading = false)
+        audio.stopPlayback()
+    }
 
     fun playCurrentPreview(maxDurationMs: Long = 0L) {
-        viewModelScope.launch {
-            val generation = previewGeneration.incrementAndGet()
-            val snap = uiState.value ?: return@launch
-            sliderSaveJob?.cancel()
-            flushSlidersToDisk()
-            if (snap.previewDry) {
-                val vocal = snap.vocalPath ?: return@launch
-                audio.playWithBacking(
-                    sessionId = sessionId,
-                    vocalRelativePath = vocal,
-                    vocalStartMs = snap.vocalStartMs,
-                    vocalDurationMs = snap.vocalDurationMs.coerceAtLeast(1L),
-                    backingRelativePath = snap.backingPath,
-                    backingStartMs = 0L,
-                    loopBacking = false,
-                )
-            } else {
-                val document = loadSession(sessionId) ?: return@launch
-                val aimed = document.copy(
-                    chain = snap.chain,
-                    publish = document.publish.withTarget(snap.target),
-                )
-                val preview = render.preview(aimed, maxDurationMs)
-                // A Stop (or a newer preview request) invalidates this render.
-                if (preview != null && previewGeneration.get() == generation) {
-                    audio.playPcm(sessionId, preview.left, preview.right, preview.sampleRate, loop = false)
-                    val lufs = aimed.publish.loudnessLufs.toInt()
-                    val peak = aimed.publish.truePeakDbtp
-                    uiState.value = uiState.value?.copy(
-                        status = "This is ${snap.target.label()} at $lufs LUFS, ceiling $peak dBTP. Reels and Master are not the same loudness.",
+        val snap = uiState.value ?: return
+        if (snap.busy) return
+        val generation = ++previewGeneration
+        previewJob?.cancel()
+        uiState.value = snap.copy(previewLoading = true)
+        previewJob = viewModelScope.launch {
+            try {
+                sliderSaveJob?.cancel()
+                flushSlidersToDisk()
+                currentCoroutineContext().ensureActive()
+                if (generation != previewGeneration) return@launch
+                if (snap.previewDry) {
+                    val vocal = snap.vocalPath ?: return@launch
+                    audio.playWithBacking(
+                        sessionId = sessionId,
+                        vocalRelativePath = vocal,
+                        vocalStartMs = snap.vocalStartMs,
+                        vocalDurationMs = snap.vocalDurationMs.coerceAtLeast(1L),
+                        backingRelativePath = snap.backingPath,
+                        backingStartMs = 0L,
+                        loopBacking = false,
                     )
+                } else {
+                    val document = loadSession(sessionId) ?: return@launch
+                    currentCoroutineContext().ensureActive()
+                    if (generation != previewGeneration) return@launch
+                    val aimed = document.copy(
+                        chain = snap.chain,
+                        publish = document.publish.withTarget(snap.target),
+                    )
+                    val preview = render.preview(aimed, maxDurationMs)
+                    // A Stop (or a newer preview request) invalidates this render.
+                    currentCoroutineContext().ensureActive()
+                    if (preview != null && previewGeneration == generation) {
+                        audio.playPcm(sessionId, preview.left, preview.right, preview.sampleRate, loop = false, replace = true)
+                        currentCoroutineContext().ensureActive()
+                        if (generation != previewGeneration) return@launch
+                        val lufs = aimed.publish.loudnessLufs.toInt()
+                        val peak = aimed.publish.truePeakDbtp
+                        uiState.value = uiState.value?.copy(
+                            status = "This is ${snap.target.label()} at $lufs LUFS, ceiling $peak dBTP. Reels and Master are not the same loudness.",
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (generation == previewGeneration) {
+                    uiState.value = uiState.value?.copy(status = "Could not play preview. Please try again.")
+                }
+            } finally {
+                if (generation == previewGeneration) {
+                    uiState.value = uiState.value?.copy(previewLoading = false)
                 }
             }
         }
     }
 
     fun shareThisTake(context: Context, packageName: String? = null) {
-        viewModelScope.launch {
-            val current = uiState.value ?: return@launch
-            if (current.busy) return@launch
-            if (packageName == null &&
-                !current.exportedRelativePath.isNullOrBlank() &&
-                current.exportedRelativePath.endsWith(".mp4", ignoreCase = true)
-            ) {
-                shareExportToApps(context, null)
-                return@launch
-            }
-            val kind = shareKindFor(current, packageName)
-            sliderSaveJob?.cancel()
-            flushSlidersToDisk()
-            updatePublish(sessionId, current.target)
-            audio.stopPlayback()
-            uiState.value = current.copy(busy = true, status = "Preparing this take to share...")
-            val document = loadSession(sessionId)
-            if (document == null) {
-                status = "Open the song again, then share."
-                refresh()
-                return@launch
-            }
-            val aimed = document.copy(publish = document.publish.withTarget(current.target))
-            when (
-                val result = render.export(
-                    aimed,
-                    ExportRequest(
-                        target = current.target,
-                        kind = kind,
-                        clipStartMs = current.clipStartSec * 1000L,
-                        clipDurationMs = current.clipDurationSec * 1000L,
-                    ),
-                )
-            ) {
-                is ExportResult.Written -> {
-                    val shareable = ensureWhatsAppSize(aimed, result.relativePath)
-                    exportedRelativePath = shareable
-                    exportedMime = mimeFor(shareable)
-                    status = "This take is ready. Opening share..."
-                    refresh()
-                    shareExportToApps(context, packageName)
-                }
-                is ExportResult.Waiting -> {
-                    status = result.message
-                    refresh()
-                }
-            }
+        val current = uiState.value ?: return
+        if (current.busy) return
+        if (!current.exportedRelativePath.isNullOrBlank()) {
+            shareExportToApps(context, packageName)
+            return
         }
+        runExport(
+            PublishExportPolicy.shareKind(current.target, current.hasCameraVideo, packageName),
+            context,
+            packageName,
+        )
     }
 
     fun prepare() {
-        viewModelScope.launch {
-            val current = uiState.value ?: return@launch
-            if (current.busy) return@launch
-            sliderSaveJob?.cancel()
-            flushSlidersToDisk()
-            audio.stopPlayback()
-            uiState.value = current.copy(busy = true, status = "Mixing backing music & vocal tracks...", exportProgress = 0.02f)
-            val document = loadSession(sessionId) ?: return@launch
-            when (val result = render.export(
-                document,
-                ExportRequest(
-                    target = document.publish.target,
-                    kind = ExportKind.MIX,
-                    clipStartMs = current.clipStartSec * 1000L,
-                    clipDurationMs = current.clipDurationSec * 1000L,
-                ),
-            ) { progress ->
-                uiState.value = uiState.value?.copy(exportProgress = progress)
-            }) {
-                is ExportResult.Written -> {
-                    exportedRelativePath = result.relativePath
-                    exportedMime = mimeFor(result.relativePath)
-                    status = "Master mix ready (${result.durationMs / 1000}s). Tap Play, Share, or Save."
-                }
-                is ExportResult.Waiting -> {
-                    status = result.message
-                }
-            }
-            refresh()
-        }
+        exportKind(ExportKind.MIX)
     }
 
     fun setStemFlag(
@@ -445,7 +435,10 @@ class PublishViewModel(
         layers: Boolean? = null,
     ) {
         val current = uiState.value ?: return
+        if (current.busy) return
+        exportedRelativePath = null
         uiState.value = current.copy(
+            exportedRelativePath = null,
             stems = current.stems.copy(
                 mix = mix ?: current.stems.mix,
                 vocals = vocals ?: current.stems.vocals,
@@ -457,213 +450,266 @@ class PublishViewModel(
     }
 
     fun exportKind(kind: ExportKind, autoShareContext: Context? = null) {
+        runExport(kind, autoShareContext)
+    }
+
+    private fun runExport(kind: ExportKind, autoShareContext: Context?, packageName: String? = null) {
+        val current = uiState.value ?: return
+        if (current.busy) return
+        stopPreview()
+        uiState.value = uiState.value?.copy(busy = true, status = "Preparing export...", exportProgress = 0.02f)
         viewModelScope.launch {
-            val current = uiState.value ?: return@launch
-            if (current.busy) return@launch
-            sliderSaveJob?.cancel()
-            flushSlidersToDisk()
-            audio.stopPlayback()
-            val label = when (kind) {
-                ExportKind.VOCALS -> "Exporting vocals-only stem..."
-                ExportKind.BACKING -> "Exporting backing stem..."
-                ExportKind.COMPACT -> "Encoding compact audio for WhatsApp and Reels..."
-                ExportKind.VIDEO -> "Mixing your camera take..."
-                ExportKind.LYRIC_VIDEO -> "Rendering 9:16 lyric video..."
-                ExportKind.MIX -> "Mixing backing music & vocal tracks..."
-                ExportKind.STEMS -> "Exporting mix, vocals, backing, and each layer..."
-            }
-            uiState.value = current.copy(busy = true, status = label, exportProgress = 0.02f)
-            val document = loadSession(sessionId) ?: return@launch
             var writtenOk = false
-            when (val result = render.export(
-                document,
-                ExportRequest(
-                    target = document.publish.target,
-                    kind = kind,
-                    stems = current.stems,
-                    clipStartMs = current.clipStartSec * 1000L,
-                    clipDurationMs = current.clipDurationSec * 1000L,
-                ),
-            ) { progress ->
-                uiState.value = uiState.value?.copy(exportProgress = progress)
-            }) {
-                is ExportResult.Written -> {
-                    writtenOk = true
-                    exportedRelativePath = result.relativePath
-                    exportedMime = mimeFor(result.relativePath)
-                    status = when (kind) {
-                        ExportKind.VOCALS -> "Vocals stem ready. Share or save it."
-                        ExportKind.BACKING -> "Backing stem ready. Share or save it."
-                        ExportKind.COMPACT -> "Compact M4A ready for WhatsApp, Reels, and Shorts."
-                        ExportKind.VIDEO -> "Camera take MP4 ready. Opening Share..."
-                        ExportKind.LYRIC_VIDEO -> "9:16 Lyric Video ready (${result.durationMs / 1000}s). Opening Share..."
-                        ExportKind.MIX -> "Master mix ready. Tap Play, Share, or Save."
-                        ExportKind.STEMS -> "Stems ready: mix, dry lead, all vocals, and each layer."
-                    }
+            try {
+                sliderSaveJob?.cancel()
+                flushSlidersToDisk()
+                val label = when (kind) {
+                    ExportKind.VOCALS -> "Exporting vocals-only stem..."
+                    ExportKind.BACKING -> "Exporting backing stem..."
+                    ExportKind.COMPACT -> "Encoding compact audio for WhatsApp and Reels..."
+                    ExportKind.VIDEO -> "Mixing your camera take..."
+                    ExportKind.LYRIC_VIDEO -> "Rendering 9:16 lyric video..."
+                    ExportKind.MIX -> "Mixing backing music & vocal tracks..."
+                    ExportKind.STEMS -> "Exporting mix, vocals, backing, and each layer..."
                 }
-                is ExportResult.Waiting -> status = result.message
+                uiState.value = uiState.value?.copy(status = label)
+                val document = loadSession(sessionId)
+                if (document == null) {
+                    status = "Open the song again, then export."
+                    return@launch
+                }
+                when (val result = render.export(
+                    document.copy(chain = current.chain, publish = document.publish.withTarget(current.target)),
+                    PublishExportPolicy.request(current, kind),
+                ) { progress ->
+                    uiState.value = uiState.value?.copy(exportProgress = progress)
+                }) {
+                    is ExportResult.Written -> {
+                        writtenOk = true
+                        exportedRelativePath = result.relativePath
+                        exportedMime = PublishExportPolicy.mimeFor(result.relativePath)
+                        status = when (kind) {
+                            ExportKind.VOCALS -> "Vocals stem ready. Share or save it."
+                            ExportKind.BACKING -> "Backing stem ready. Share or save it."
+                            ExportKind.COMPACT -> "Compact M4A ready for WhatsApp, Reels, and Shorts."
+                            ExportKind.VIDEO -> "Camera take MP4 ready. Opening Share..."
+                            ExportKind.LYRIC_VIDEO -> "9:16 Lyric Video ready (${result.durationMs / 1000}s). Opening Share..."
+                            ExportKind.MIX -> "Master mix ready. Tap Play, Share, or Save."
+                            ExportKind.STEMS -> "Stems ready: mix, dry lead, all vocals, and each layer."
+                        }
+                    }
+                    is ExportResult.Waiting -> status = result.message
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                status = "Could not export this take. Please try again."
+            } finally {
+                publishExportState()
             }
-            refresh()
             if (writtenOk && autoShareContext != null) {
-                shareExportToApps(autoShareContext)
+                shareExportToApps(autoShareContext, packageName)
             }
         }
     }
 
+    private fun publishExportState() {
+        uiState.value = uiState.value?.copy(
+            exportedRelativePath = exportedRelativePath,
+            exportedFileName = exportedRelativePath?.substringAfterLast('/'),
+            exportedMime = exportedMime,
+            status = status,
+            busy = false,
+        )
+    }
+
     fun shareInvite(context: Context) {
+        val current = uiState.value ?: return
+        if (current.busy) return
+        uiState.value = current.copy(busy = true, status = "Packing lyrics, backing, and guide vocals...")
         viewModelScope.launch {
-            val current = uiState.value ?: return@launch
-            uiState.value = current.copy(busy = true, status = "Packing lyrics, backing, and guide vocals...")
-            val zipName = "${current.title.replace(Regex("[^a-zA-Z0-9]+"), "-")}-invite.swaralab"
-            val zipFile = File(File(projectsDir, sessionId), SessionLayout.inviteFile(zipName))
-            val ok = withContext(Dispatchers.IO) { invitePack.exportZip(sessionId, zipFile) }
-            if (!ok) {
+            var packed = false
+            try {
+                val zipName = "${current.title.replace(Regex("[^a-zA-Z0-9]+"), "-")}-invite.swaralab"
+                val zipFile = File(File(projectsDir, sessionId), SessionLayout.inviteFile(zipName))
+                val ok = withContext(Dispatchers.IO) { invitePack.exportZip(sessionId, zipFile) }
+                if (!ok) {
+                    status = "Could not pack the duet invite."
+                    return@launch
+                }
+                exportedRelativePath = SessionLayout.inviteFile(zipName)
+                exportedMime = "application/zip"
+                status = "Invite pack ready. Share the .swaralab file — your friend opens it from You → Duets."
+                packed = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
                 status = "Could not pack the duet invite."
-                refresh()
-                return@launch
+            } finally {
+                publishExportState()
             }
-            exportedRelativePath = SessionLayout.inviteFile(zipName)
-            exportedMime = "application/zip"
-            status = "Invite pack ready. Share it so a friend can open it in Songs."
-            refresh()
-            shareExportToApps(context)
+            if (packed) shareExportToApps(context)
         }
     }
 
     fun togglePlayExport() {
+        if (uiState.value?.busy == true) return
         val path = exportedRelativePath ?: return
-        if (audio.state.value.playingRelativePath == path) {
-            // Instant stop — do not reload/decode the file just to stop it.
-            audio.stopPlayback()
+        if (uiState.value?.previewLoading == true || audio.state.value.playingRelativePath == path) {
+            stopPreview()
             return
         }
-        viewModelScope.launch {
-            audio.playClip(sessionId, path)
+        stopPreview()
+        val generation = ++previewGeneration
+        uiState.value = uiState.value?.copy(previewLoading = true)
+        previewJob = viewModelScope.launch {
+            try {
+                audio.playClip(sessionId, path)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (generation == previewGeneration) {
+                    uiState.value = uiState.value?.copy(status = "Could not play this export.")
+                }
+            } finally {
+                if (generation == previewGeneration) {
+                    uiState.value = uiState.value?.copy(previewLoading = false)
+                }
+            }
         }
     }
 
     fun copyExportToUri(writeBytes: (File) -> Boolean) {
+        if (uiState.value?.busy == true) return
         val path = exportedRelativePath ?: return
         val source = File(File(projectsDir, sessionId), path)
         if (!source.isFile) return
+        uiState.value = uiState.value?.copy(busy = true)
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) { writeBytes(source) }
-            status = if (ok) {
-                "Saved master WAV file to your phone."
-            } else {
-                "Could not save the file."
+            try {
+                val ok = withContext(Dispatchers.IO) { writeBytes(source) }
+                status = if (ok) {
+                    "Saved ${source.name} to your phone."
+                } else {
+                    "Could not save the file."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                status = "Could not save the file."
+            } finally {
+                publishExportState()
             }
-            refresh()
         }
     }
 
     fun shareExportToApps(context: Context, packageName: String? = null) {
         val current = uiState.value ?: return
+        if (current.busy) return
         val path = exportedRelativePath ?: return
-        var sharePath = path
-        var source = File(File(projectsDir, sessionId), sharePath)
-        if (!source.isFile) return
+        val source = File(File(projectsDir, sessionId), path)
+        if (!source.isFile) {
+            status = "This export is missing. Export the take again."
+            exportedRelativePath = null
+            publishExportState()
+            return
+        }
+        // Capture the artifact and MIME together. Sharing must never render a replacement.
+        val mime = PublishExportPolicy.mimeFor(path)
+        val sizeNotice = PublishExportPolicy.sizeNotice(source.length(), mime)
+        uiState.value = current.copy(busy = true, status = "Opening share...")
         viewModelScope.launch {
-            if (source.length() > SHARE_MAX_BYTES && !exportedMime.contains("zip")) {
-                val document = loadSession(sessionId)
-                if (document != null) {
-                    val compactPath = ensureWhatsAppSize(document, sharePath)
-                    sharePath = compactPath
-                    source = File(File(projectsDir, sessionId), sharePath)
-                    exportedRelativePath = compactPath
-                    exportedMime = mimeFor(compactPath)
-                }
-            }
-            val fileName = File(sharePath).name.ifBlank { "swaralab-mix.m4a" }
-            val isVideo = exportedMime.startsWith("video/")
-            val isZip = exportedMime.contains("zip")
-            val uri = withContext(Dispatchers.IO) {
-                runCatching {
-                    val resolver = context.contentResolver
-                    val relativeDir = when {
-                        isVideo -> Environment.DIRECTORY_MOVIES + "/SwaraLab"
-                        isZip -> Environment.DIRECTORY_DOWNLOADS + "/SwaraLab"
-                        else -> Environment.DIRECTORY_MUSIC + "/SwaraLab"
-                    }
-                    val values = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                        put(MediaStore.MediaColumns.TITLE, current.title)
-                        put(MediaStore.MediaColumns.MIME_TYPE, exportedMime)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
-                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+            try {
+                val fileName = source.name
+                val isVideo = mime.startsWith("video/")
+                val isZip = mime.contains("zip")
+                val uri = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val resolver = context.contentResolver
+                        val relativeDir = when {
+                            isVideo -> Environment.DIRECTORY_MOVIES + "/SwaraLab"
+                            isZip -> Environment.DIRECTORY_DOWNLOADS + "/SwaraLab"
+                            else -> Environment.DIRECTORY_MUSIC + "/SwaraLab"
                         }
-                    }
-                    val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        when {
-                            isVideo ->
-                                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                            isZip ->
-                                MediaStore.Downloads.EXTERNAL_CONTENT_URI
-                            else ->
-                                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                            put(MediaStore.MediaColumns.TITLE, current.title)
+                            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                            }
                         }
-                    } else {
-                        if (isVideo) {
-                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            when {
+                                isVideo ->
+                                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                                isZip ->
+                                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                                else ->
+                                    MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                            }
                         } else {
-                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                            when {
+                                isVideo -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                                isZip -> MediaStore.Files.getContentUri("external")
+                                else -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                            }
                         }
-                    }
-                    val inserted = resolver.insert(collection, values) ?: return@runCatching null
-                    resolver.openOutputStream(inserted)?.use { out ->
-                        source.inputStream().use { input -> input.copyTo(out) }
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val ready = ContentValues().apply {
-                            put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        val inserted = resolver.insert(collection, values) ?: return@runCatching null
+                        try {
+                            val output = resolver.openOutputStream(inserted)
+                                ?: error("Could not open share destination")
+                            output.use { out ->
+                                source.inputStream().use { input -> input.copyTo(out) }
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val ready = ContentValues().apply {
+                                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                                }
+                                check(resolver.update(inserted, ready, null, null) > 0)
+                            }
+                            inserted
+                        } catch (failure: Exception) {
+                            runCatching { resolver.delete(inserted, null, null) }
+                            throw failure
                         }
-                        resolver.update(inserted, ready, null, null)
-                    }
-                    inserted
-                }.getOrNull()
-            }
-            if (uri != null) {
-                PreferredShare.open(
-                    context = context,
-                    uri = uri,
-                    mime = exportedMime,
-                    title = current.title,
-                    packageName = packageName,
-                )
-                val folderName = if (isVideo) "Movies/SwaraLab" else if (isZip) "Downloads/SwaraLab" else "Music/SwaraLab"
-                status = if (packageName != null) {
-                    "Saved to $folderName and opened that app."
-                } else {
-                    "Saved to $folderName. WhatsApp, Instagram, and YouTube sit first if they are on this phone."
+                    }.getOrNull()
                 }
-                refresh()
-            } else {
-                status = "Use Save to phone to pick a folder on this device."
-                refresh()
+                if (uri != null) {
+                    PreferredShare.open(
+                        context = context,
+                        uri = uri,
+                        mime = mime,
+                        title = current.title,
+                        packageName = packageName,
+                    )
+                    val folderName = if (isVideo) "Movies/SwaraLab" else if (isZip) "Downloads/SwaraLab" else "Music/SwaraLab"
+                    status = (if (packageName != null) {
+                        "Saved to $folderName and opened that app."
+                    } else {
+                        "Saved to $folderName. WhatsApp, Instagram, and YouTube sit first if they are on this phone."
+                    }) + (sizeNotice?.let { " $it" } ?: "")
+                } else {
+                    status = "Use Save to phone to pick a folder on this device."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                status = "Could not open the sharing app. Your export is unchanged; try Share or Save."
+            } finally {
+                publishExportState()
             }
         }
     }
 
     fun stopAudioOnExit() {
-        audio.stopPlayback()
+        stopPreview()
     }
 
-    private suspend fun ensureWhatsAppSize(
-        document: com.swaralab.domain.model.SessionDocument,
-        relativePath: String,
-    ): String {
-        val file = File(File(projectsDir, sessionId), relativePath)
-        if (!file.isFile || file.length() <= SHARE_MAX_BYTES) return relativePath
-        return when (
-            val compact = render.export(
-                document,
-                ExportRequest(document.publish.target, ExportKind.COMPACT),
-            )
-        ) {
-            is ExportResult.Written -> compact.relativePath
-            is ExportResult.Waiting -> relativePath
-        }
+    override fun onCleared() {
+        stopPreview()
+        super.onCleared()
     }
 
     private fun refresh() {
@@ -813,14 +859,20 @@ fun PublishRoute(
     val state = ui ?: return
     val context = LocalContext.current
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(state.busy) {
         view.keepScreenOn = state.busy
         onDispose { view.keepScreenOn = false }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(viewModel, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) viewModel.stopAudioOnExit()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             viewModel.stopAudioOnExit()
         }
     }
@@ -895,7 +947,7 @@ fun PublishRoute(
                     ) {
                         Text(
                             when {
-                                audioState.playingRelativePath != null -> copy.stop
+                                state.previewLoading || audioState.playingRelativePath != null -> copy.stop
                                 state.previewDry -> "Hear dry"
                                 else -> "Hear mix"
                             },
@@ -910,16 +962,9 @@ fun PublishRoute(
                 ) {
                     Text("Share this take")
                 }
-                val installed = remember(state.exportedMime, state.hasCameraVideo) {
-                    val mime = when {
-                        state.exportedMime.isNotBlank() -> state.exportedMime
-                        state.hasCameraVideo -> "video/mp4"
-                        // WhatsApp shares the compact AAC, MASTER shares the WAV master.
-                        state.target == PublishTarget.WHATSAPP -> "audio/mp4"
-                        state.target == PublishTarget.MASTER -> "audio/wav"
-                        else -> "video/mp4"
-                    }
-                    PreferredShare.installed(context, mime)
+                val intendedMime = PublishExportPolicy.intendedMime(state)
+                val installed = remember(context, intendedMime) {
+                    PreferredShare.installed(context, intendedMime)
                 }
                 if (installed.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
@@ -991,35 +1036,10 @@ internal fun PublishTarget.label(): String = when (this) {
     PublishTarget.LANDSCAPE -> "Wide"
 }
 
-private const val SHARE_MAX_BYTES = 15L * 1024 * 1024
-
-private fun shareKindFor(current: PublishUi, packageName: String?): ExportKind {
-    val pkg = packageName.orEmpty()
-    val whatsApp = pkg.contains("whatsapp") || current.target == PublishTarget.WHATSAPP
-    if (whatsApp) return ExportKind.COMPACT
-    val wantsVideo = pkg.contains("instagram") ||
-        pkg.contains("youtube") ||
-        current.target == PublishTarget.REELS ||
-        current.target == PublishTarget.SHORTS ||
-        current.target == PublishTarget.SQUARE ||
-        current.target == PublishTarget.LANDSCAPE
-    if (wantsVideo) {
-        return if (current.hasCameraVideo) ExportKind.VIDEO else ExportKind.LYRIC_VIDEO
-    }
-    return ExportKind.COMPACT
-}
-
-private fun mimeFor(path: String): String = when (path.substringAfterLast('.').lowercase()) {
-    "mp4" -> "video/mp4"
-    "m4a", "aac" -> "audio/mp4"
-    "zip", "swaralab" -> "application/zip"
-    else -> "audio/wav"
-}
-
 internal fun shareCopy(target: PublishTarget): String = when (target) {
     PublishTarget.REELS -> "Vertical 9:16. Hot −11 LUFS, ceiling −0.3 dBTP. Hear as Reels — louder than Master."
     PublishTarget.SHORTS -> "Vertical 9:16. Hot −11 LUFS, ceiling −0.3 dBTP. Hear as Shorts before you share."
-    PublishTarget.WHATSAPP -> "Small AAC under 16 MB (−16 LUFS, −2.5 dBTP). Hear as WhatsApp first."
+    PublishTarget.WHATSAPP -> "Compact AAC (−16 LUFS, −2.5 dBTP). Use a shorter clip if the receiving app's size limit is exceeded."
     PublishTarget.SQUARE -> "Square 1:1. About −13 LUFS, ceiling −0.8 dBTP."
     PublishTarget.LANDSCAPE -> "Wide 16:9. About −13 LUFS, ceiling −0.8 dBTP."
     PublishTarget.MASTER -> "Full vocal + backing WAV at −14 LUFS, ceiling −1 dBTP. Quieter and cleaner than Reels."

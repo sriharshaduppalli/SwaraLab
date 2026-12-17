@@ -17,14 +17,18 @@ object LocalTakeShare {
             "wav" -> "audio/wav"
             else -> "audio/*"
         }
+        val label = title.ifBlank { "SwaraLab take" }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TITLE, title)
-            putExtra(Intent.EXTRA_TEXT, "A take from this phone.")
+            putExtra(Intent.EXTRA_TITLE, label)
+            putExtra(
+                Intent.EXTRA_TEXT,
+                "A SwaraLab take from this phone: $label. Open it in any audio player — no account needed.",
+            )
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(send, title.ifBlank { "Share take" }))
+        context.startActivity(Intent.createChooser(send, label))
     }
 
     fun latestTakeFile(sessionRoot: File): File? {

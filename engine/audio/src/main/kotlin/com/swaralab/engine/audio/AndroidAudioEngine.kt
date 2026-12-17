@@ -41,11 +41,13 @@ import android.content.Context
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +58,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -64,6 +67,8 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
@@ -88,6 +93,7 @@ class AndroidAudioEngine(
     private val states = MutableStateFlow(AudioEngineState(transportConnected = true))
     private val errorEvents = MutableSharedFlow<AudioEngineError>(extraBufferCapacity = 8)
     private val transport = Mutex()
+    private val playback = PlaybackRequests(::releasePlayback)
     override val state: StateFlow<AudioEngineState> = states.asStateFlow()
     override val errors: SharedFlow<AudioEngineError> = errorEvents.asSharedFlow()
 
@@ -152,22 +158,29 @@ class AndroidAudioEngine(
     private var focusHeld = false
     private var pausedForFocusLoss = false
     private var focusRequest: AudioFocusRequest? = null
+    private var playbackVolume = 1f
 
-    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> scope.launch { stopPlayback() }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pauseForFocusLoss()
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> setPlaybackVolume(0.3f)
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                setPlaybackVolume(1f)
-                resumeFromFocusLoss()
+    private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
+
+    private fun gainFocus(playbackRequest: PlaybackRequests.Request): Boolean {
+        val manager = audioManager ?: return true
+        if (focusHeld) return true
+        // Android may already have queued a callback when focus is abandoned.
+        // Bind it to this generation so it cannot pause/restart its replacement.
+        val listener = AudioManager.OnAudioFocusChangeListener { change ->
+            playback.ifCurrent(playbackRequest) {
+                when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS -> playback.stop(playbackRequest)
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pauseForFocusLoss()
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> setPlaybackVolume(0.3f)
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        setPlaybackVolume(1f)
+                        resumeFromFocusLoss()
+                    }
+                }
             }
         }
-    }
-
-    private fun gainFocus() {
-        val manager = audioManager ?: return
-        if (focusHeld) return
+        focusListener = listener
         focusHeld = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
@@ -176,31 +189,33 @@ class AndroidAudioEngine(
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build(),
                 )
-                .setOnAudioFocusChangeListener(focusListener)
+                .setOnAudioFocusChangeListener(listener)
                 .build()
             focusRequest = request
             manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         } else {
             @Suppress("DEPRECATION")
             manager.requestAudioFocus(
-                focusListener,
+                listener,
                 AudioManager.STREAM_MUSIC,
                 AudioManager.AUDIOFOCUS_GAIN,
             ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         }
+        return focusHeld
     }
 
     private fun abandonFocus() {
-        val manager = audioManager ?: return
-        runCatching {
+        val manager = audioManager
+        if (manager != null) runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 focusRequest?.let { manager.abandonAudioFocusRequest(it) }
             } else {
                 @Suppress("DEPRECATION")
-                manager.abandonAudioFocus(focusListener)
+                focusListener?.let { manager.abandonAudioFocus(it) }
             }
         }
         focusRequest = null
+        focusListener = null
         focusHeld = false
         pausedForFocusLoss = false
     }
@@ -213,7 +228,7 @@ class AndroidAudioEngine(
     }
 
     private fun resumeFromFocusLoss() {
-        if (!pausedForFocusLoss) return
+        if (!pausedForFocusLoss || !playback.canResume()) return
         pausedForFocusLoss = false
         runCatching { mediaPlayer?.takeIf { !it.isPlaying }?.start() }
         runCatching { backingPlayer?.takeIf { !it.isPlaying }?.start() }
@@ -221,6 +236,7 @@ class AndroidAudioEngine(
     }
 
     private fun setPlaybackVolume(volume: Float) {
+        playbackVolume = volume
         runCatching { mediaPlayer?.setVolume(volume, volume) }
         runCatching { backingPlayer?.setVolume(volume, volume) }
         runCatching { pcmTrack?.setVolume(volume) }
@@ -1063,11 +1079,7 @@ class AndroidAudioEngine(
         loop: Boolean,
         startMs: Long,
         durationMs: Long,
-    ): Unit = withContext(Dispatchers.IO) {
-        if (states.value.playingRelativePath == relativePath && backingPlayer == null) {
-            stopPlayback()
-            return@withContext
-        }
+    ): Unit = withPlaybackRequest(sessionId, relativePath, toggle = true, soloOnly = true) { request ->
         openPlayer(
             sessionId = sessionId,
             relativePath = relativePath,
@@ -1075,6 +1087,7 @@ class AndroidAudioEngine(
             startMs = startMs,
             durationMs = durationMs,
             asBacking = false,
+            request = request,
         )
     }
 
@@ -1086,28 +1099,62 @@ class AndroidAudioEngine(
         backingRelativePath: String?,
         backingStartMs: Long,
         loopBacking: Boolean,
-    ): Unit = withContext(Dispatchers.IO) {
-        if (states.value.playingRelativePath == vocalRelativePath) {
-            stopPlayback()
-            return@withContext
-        }
-        openPlayer(
+    ): Unit = withPlaybackRequest(
+        sessionId, vocalRelativePath, toggle = true, hasBacking = !backingRelativePath.isNullOrBlank(),
+    ) { request ->
+        val vocalStarted = openPlayer(
             sessionId = sessionId,
             relativePath = vocalRelativePath,
             loop = false,
             startMs = vocalStartMs,
             durationMs = vocalDurationMs,
             asBacking = false,
+            request = request,
         )
+        if (!vocalStarted) return@withPlaybackRequest false
         if (!backingRelativePath.isNullOrBlank()) {
-            openPlayer(
+            val backingStarted = openPlayer(
                 sessionId = sessionId,
                 relativePath = backingRelativePath,
                 loop = loopBacking,
                 startMs = backingStartMs,
                 durationMs = 0L,
                 asBacking = true,
+                request = request,
             )
+            playback.setHasBacking(request, backingStarted)
+        }
+        vocalStarted
+    }
+
+    private suspend fun withPlaybackRequest(
+        sessionId: String,
+        path: String,
+        toggle: Boolean,
+        soloOnly: Boolean = false,
+        hasBacking: Boolean = false,
+        start: suspend (PlaybackRequests.Request) -> Boolean,
+    ) {
+        // Reserve before dispatch: a queued older call must not replace a newer
+        // one just because the IO dispatcher happened to run it last.
+        val request = playback.begin(
+            currentCoroutineContext(), sessionId, path, toggle, soloOnly, hasBacking,
+        ) ?: return
+        try {
+            val started = withContext(Dispatchers.IO) {
+                playback.attach(request, currentCoroutineContext()[Job]!!)
+                try {
+                    start(request)
+                } finally {
+                    playback.finish(request)
+                }
+            }
+            if (!started) playback.stop(request)
+        } catch (error: Throwable) {
+            // Includes cancellation during preparation and the prompt
+            // cancellation check when withContext returns to the caller.
+            playback.stop(request)
+            throw error
         }
     }
 
@@ -1118,21 +1165,17 @@ class AndroidAudioEngine(
         sampleRate: Int,
         loop: Boolean,
         replace: Boolean,
-    ): Unit = withContext(Dispatchers.IO) {
-        if (!replace && states.value.playingRelativePath == "preview-mix") {
-            stopPlayback()
-            return@withContext
-        }
-        stopPlayback()
+    ): Unit = withPlaybackRequest(sessionId, "preview-mix", toggle = !replace) { request ->
+        val context = currentCoroutineContext()
         val frames = minOf(left.size, right.size)
-        if (frames < 64) return@withContext
+        if (frames < 64) return@withPlaybackRequest false
         val channelMask = AudioFormat.CHANNEL_OUT_STEREO
         val minBuffer = AudioTrack.getMinBufferSize(
             sampleRate,
             channelMask,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        if (minBuffer <= 0) return@withContext
+        if (minBuffer <= 0) return@withPlaybackRequest false
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -1152,7 +1195,7 @@ class AndroidAudioEngine(
             .build()
         if (track.state != AudioTrack.STATE_INITIALIZED || track.channelCount != 2) {
             track.release()
-            return@withContext
+            return@withPlaybackRequest false
         }
         if (track.sampleRate != sampleRate && track.sampleRate > 0) {
             runCatching {
@@ -1161,112 +1204,181 @@ class AndroidAudioEngine(
                 )
             }
         }
-        pcmTrack = track
-        track.play()
-        states.update { it.copy(playingRelativePath = "preview-mix", metrics = VocalMetrics(), positionMs = 0L) }
-        pcmPlayJob = scope.launch {
-            val chunk = ShortArray(2048)
-            val meter = ShortArray(1024)
-            var lastMeterNs = 0L
-            do {
-                var offset = 0
-                while (isActive && pcmTrack === track && offset < frames) {
-                    val count = minOf(1024, frames - offset)
-                    var w = 0
-                    for (i in 0 until count) {
-                        chunk[w++] = (left[offset + i].coerceIn(-1f, 1f) * 22000f).toInt()
-                            .coerceIn(-32767, 32767).toShort()
-                        chunk[w++] = (right[offset + i].coerceIn(-1f, 1f) * 22000f).toInt()
-                            .coerceIn(-32767, 32767).toShort()
-                    }
-                    track.write(chunk, 0, w)
-                    val now = System.nanoTime()
-                    if (now - lastMeterNs >= 80_000_000L) {
-                        lastMeterNs = now
-                        for (i in 0 until count) {
-                            val mid = ((left[offset + i] + right[offset + i]) * 0.5f).coerceIn(-1f, 1f)
-                            meter[i] = (mid * 22000f).toInt().coerceIn(-32767, 32767).toShort()
+        var adopted = false
+        try {
+            playback.commit(request, context) {
+                if (!gainFocus(request) || !playback.isCurrent(request)) return@commit
+                pcmTrack = track
+                adopted = true
+                track.setVolume(playbackVolume)
+                if (!pausedForFocusLoss) track.play()
+                states.update { it.copy(playingRelativePath = "preview-mix", metrics = VocalMetrics(), positionMs = 0L) }
+                pcmPlayJob = scope.launch {
+                    try {
+                        val chunk = ShortArray(2048)
+                        val meter = ShortArray(1024)
+                        var lastMeterNs = 0L
+                        do {
+                            var offset = 0
+                            while (isActive && pcmTrack === track && offset < frames) {
+                                val count = minOf(1024, frames - offset)
+                                var w = 0
+                                for (i in 0 until count) {
+                                    chunk[w++] = (left[offset + i].coerceIn(-1f, 1f) * 22000f).toInt()
+                                        .coerceIn(-32767, 32767).toShort()
+                                    chunk[w++] = (right[offset + i].coerceIn(-1f, 1f) * 22000f).toInt()
+                                        .coerceIn(-32767, 32767).toShort()
+                                }
+                                var written = 0
+                                while (isActive && pcmTrack === track && written < w) {
+                                    val result = track.write(chunk, written, w - written)
+                                    if (result < 0) return@launch
+                                    if (result == 0) delay(10L) else written += result
+                                }
+                                if (!isActive || pcmTrack !== track) return@launch
+                                val now = System.nanoTime()
+                                if (now - lastMeterNs >= 80_000_000L) {
+                                    lastMeterNs = now
+                                    for (i in 0 until count) {
+                                        val mid = ((left[offset + i] + right[offset + i]) * 0.5f).coerceIn(-1f, 1f)
+                                        meter[i] = (mid * 22000f).toInt().coerceIn(-32767, 32767).toShort()
+                                    }
+                                    val updated = VocalSignalAnalyzer.analyzeFrame(
+                                        samples = meter,
+                                        length = count,
+                                        sampleRate = sampleRate,
+                                        previous = states.value.metrics,
+                                    )
+                                    playback.ifCurrent(request) {
+                                        states.update {
+                                            it.copy(
+                                                metrics = updated,
+                                                positionMs = (offset.toLong() * 1000L) / sampleRate,
+                                            )
+                                        }
+                                    }
+                                }
+                                offset += count
+                            }
+                        } while (loop && isActive && pcmTrack === track)
+                        // Writes enqueue audio ahead of the speaker. Only a
+                        // natural ending drains it; explicit Stop flushes it.
+                        while (!loop && isActive && pcmTrack === track &&
+                            (track.playbackHeadPosition.toLong() and 0xffffffffL) < frames.toLong()
+                        ) {
+                            delay(20L)
                         }
-                        val updated = VocalSignalAnalyzer.analyzeFrame(
-                            samples = meter,
-                            length = count,
-                            sampleRate = sampleRate,
-                            previous = states.value.metrics,
-                        )
-                        states.update {
-                            it.copy(
-                                metrics = updated,
-                                positionMs = (offset.toLong() * 1000L) / sampleRate,
-                            )
-                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Stop can release the native track during a blocking
+                        // write. Never let that old writer affect a new request.
+                    } finally {
+                        playback.stop(request)
                     }
-                    offset += count
                 }
-            } while (loop && isActive && pcmTrack === track)
-            if (pcmTrack === track) stopPlayback()
+            }
+        } finally {
+            if (!adopted) runCatching { track.release() }
         }
+        adopted
     }
 
-    private fun openPlayer(
+    private suspend fun openPlayer(
         sessionId: String,
         relativePath: String,
         loop: Boolean,
         startMs: Long,
         durationMs: Long,
         asBacking: Boolean,
-    ) {
-        if (!asBacking) {
-            stopPlayback()
-        } else {
-            releaseBackingPlayer()
-        }
+        request: PlaybackRequests.Request,
+    ): Boolean {
+        val context = currentCoroutineContext()
         val file = File(File(projectsRoot, sessionId), relativePath)
-        if (!file.isFile) return
-        gainFocus()
-        runCatching {
-            val player = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
-                isLooping = loop
-                // A decoder error mid-file used to leave a zombie "playing"
-                // state — stop cleanly so the user can simply tap play again.
-                setOnErrorListener { _, _, _ ->
-                    scope.launch { stopPlayback() }
+        if (!file.isFile || !playback.isCurrent(request)) return false
+        val player = MediaPlayer()
+        var adopted = false
+        try {
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            player.setDataSource(file.absolutePath)
+            player.isLooping = loop
+            // Cancellable preparation keeps Stop responsive and releases a
+            // preparing player without allowing it to start afterwards.
+            awaitPrepared(player)
+            playback.commit(request, context) {
+                if (!gainFocus(request) || !playback.isCurrent(request)) return@commit
+                player.setOnErrorListener { _, _, _ ->
+                    playback.stop(request)
                     true
                 }
                 if (!loop && !asBacking) {
-                    setOnCompletionListener { stopPlayback() }
+                    player.setOnCompletionListener { playback.stop(request) }
                 }
-                prepare()
-                val seek = startMs.toInt().coerceAtLeast(0)
-                if (seek > 0) seekTo(seek)
-                start()
-            }
-            if (asBacking) {
-                backingPlayer = player
-            } else {
-                mediaPlayer = player
-                states.update {
-                    it.copy(
-                        playingRelativePath = relativePath,
-                        metrics = VocalMetrics(),
-                    )
-                }
-                if (durationMs > 0L && !loop) {
-                    playbackStopJob?.cancel()
-                    playbackStopJob = scope.launch {
-                        delay(durationMs)
-                        if (mediaPlayer === player) stopPlayback()
+                val seek = startMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                if (seek > 0) player.seekTo(seek)
+                if (asBacking) backingPlayer = player else mediaPlayer = player
+                adopted = true
+                player.setVolume(playbackVolume, playbackVolume)
+                if (!pausedForFocusLoss) player.start()
+                if (!asBacking) {
+                    states.update {
+                        it.copy(
+                            playingRelativePath = relativePath,
+                            metrics = VocalMetrics(),
+                            positionMs = seek.toLong(),
+                        )
+                    }
+                    if (durationMs > 0L && !loop) {
+                        playbackStopJob = scope.launch {
+                            delay(durationMs)
+                            playback.stop(request)
+                        }
+                    }
+                    startPlaybackClock(player, request)
+                    if (file.extension.equals("wav", ignoreCase = true) && file.length() > 44L) {
+                        startWavPlaybackMeter(file, player, request)
                     }
                 }
-                startPlaybackClock(player)
-                if (file.extension.equals("wav", ignoreCase = true) && file.length() > 44L) {
-                    startWavPlaybackMeter(file, player)
-                }
             }
+            return adopted
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Preserve a vocal preview when an optional backing file cannot
+            // prepare. Once adopted, any failure must stop the whole request.
+            if (adopted) playback.stop(request)
+            return false
+        } finally {
+            if (!adopted) runCatching { player.release() }
         }
     }
 
-    private fun startPlaybackClock(player: MediaPlayer) {
+    private suspend fun awaitPrepared(player: MediaPlayer) {
+        try {
+            suspendCancellableCoroutine<Unit> { continuation ->
+                player.setOnPreparedListener {
+                    if (continuation.isActive) continuation.resume(Unit)
+                }
+                player.setOnErrorListener { _, what, extra ->
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(IOException("Playback prepare failed: $what/$extra"))
+                    }
+                    true
+                }
+                player.prepareAsync()
+            }
+        } finally {
+            player.setOnPreparedListener(null)
+            player.setOnErrorListener(null)
+        }
+    }
+
+    private fun startPlaybackClock(player: MediaPlayer, request: PlaybackRequests.Request) {
         playbackTickJob?.cancel()
         playbackTickJob = scope.launch {
             // 250ms: polling currentPosition too aggressively is a known
@@ -1275,8 +1387,9 @@ class AndroidAudioEngine(
                 val pos = runCatching {
                     if (player.isPlaying) player.currentPosition.toLong() else -1L
                 }.getOrDefault(-1L)
-                if (pos < 0L) break
-                states.update { it.copy(positionMs = pos) }
+                if (pos >= 0L) playback.ifCurrent(request) {
+                    states.update { it.copy(positionMs = pos) }
+                }
                 delay(250L)
             }
         }
@@ -1287,7 +1400,11 @@ class AndroidAudioEngine(
      * window through a RandomAccessFile — loading multi-MB takes fully into
      * memory caused allocation spikes and playback hiccups.
      */
-    private fun startWavPlaybackMeter(wavFile: File, player: MediaPlayer) {
+    private fun startWavPlaybackMeter(
+        wavFile: File,
+        player: MediaPlayer,
+        request: PlaybackRequests.Request,
+    ) {
         playbackMeterJob?.cancel()
         playbackMeterJob = scope.launch {
             var sampleRate = 48_000
@@ -1315,7 +1432,10 @@ class AndroidAudioEngine(
                     val posMs = runCatching {
                         if (player.isPlaying) player.currentPosition else -1
                     }.getOrDefault(-1)
-                    if (posMs < 0) break
+                    if (posMs < 0) {
+                        delay(250L)
+                        continue
+                    }
                     val maxStart = (totalFrames - frameSize).coerceAtLeast(0)
                     val startSample = ((posMs.toLong() * sampleRate) / 1000L).coerceIn(0L, maxStart)
                     raf.seek(44L + startSample * 2L * channels)
@@ -1338,7 +1458,7 @@ class AndroidAudioEngine(
                         sampleRate = sampleRate,
                         previous = states.value.metrics,
                     )
-                    states.update { it.copy(metrics = updatedMetrics) }
+                    playback.ifCurrent(request) { states.update { it.copy(metrics = updatedMetrics) } }
                     delay(250L)
                 }
             } finally {
@@ -1347,10 +1467,13 @@ class AndroidAudioEngine(
         }
     }
 
-    override fun stopPlayback() {
+    override fun stopPlayback() = playback.stop()
+
+    /** Called under the playback gate, after invalidating the old generation. */
+    private fun releasePlayback() {
         abandonFocus()
         pausedForFocusLoss = false
-        setPlaybackVolume(1f)
+        playbackVolume = 1f
         playbackStopJob?.cancel()
         playbackStopJob = null
         playbackMeterJob?.cancel()
@@ -1362,6 +1485,10 @@ class AndroidAudioEngine(
         val pcm = pcmTrack
         pcmTrack = null
         if (pcm != null) {
+            // Streaming stop alone can drain queued audio. Pause/flush first so
+            // a cancelled preview becomes silent immediately.
+            runCatching { pcm.pause() }
+            runCatching { pcm.flush() }
             runCatching { pcm.stop() }
             runCatching { pcm.release() }
         }

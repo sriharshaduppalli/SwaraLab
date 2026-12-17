@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -37,6 +38,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.swaralab.domain.audio.TrendingLoops
 import com.swaralab.domain.audio.TrendingSong
 import com.swaralab.domain.command.SessionEdit
@@ -54,7 +58,11 @@ import com.swaralab.ui.SwaraColors
 import java.io.File
 import java.time.LocalDate
 import java.util.Random
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Trending tab: sing-ready songs across Indian languages. Bundled loops are
@@ -89,85 +97,41 @@ fun TrendingRoute(
     var query by remember { mutableStateOf("") }
     var favOnly by remember { mutableStateOf(false) }
     var favorites by remember { mutableStateOf(favoriteIds()) }
-    val preview = remember { android.media.MediaPlayer() }
     val scope = rememberCoroutineScope()
-
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { runCatching { preview.release() } }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val preview = remember(context, scope, lifecycleOwner) {
+        TrendingPreviewPlayer(
+            context,
+            scope,
+            onState = { id, preparing ->
+                preparingPreviewId = id.takeIf { preparing }
+                previewId = id.takeUnless { preparing }
+            },
+            onError = { note = it },
+        )
     }
 
-    fun stopPreview() {
-        runCatching { preview.setOnPreparedListener(null) }
-        runCatching { preview.setOnErrorListener(null) }
-        runCatching { preview.stop() }
-        runCatching { preview.reset() }
-        previewId = null
+    DisposableEffect(preview, lifecycleOwner) {
+        preview.attach()
+        preview.setForeground(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> preview.setForeground(true)
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> preview.setForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            preview.close()
+        }
     }
 
     fun togglePreview(song: TrendingSong) {
-        if (preparingId != null || preparingPreviewId != null) return
-        if (previewId == song.id) {
-            stopPreview()
-            return
-        }
-        stopPreview()
-        if (song.isRemote) {
-            // Real recordings stream straight from their open-license source.
-            val url = song.audioUrl ?: return
-            previewId = song.id
-            val started = runCatching {
-                preview.reset()
-                preview.setDataSource(url)
-                preview.isLooping = true
-                preview.setOnPreparedListener { player -> runCatching { player.start() } }
-                preview.setOnErrorListener { _, what, extra ->
-                    scope.launch {
-                        note = "Could not stream this preview. Check your internet."
-                        stopPreview()
-                    }
-                    true
-                }
-                preview.prepareAsync()
-                true
-            }.getOrDefault(false)
-            if (!started) {
-                stopPreview()
-                note = "Could not stream this preview. Check your internet."
-            }
-            return
-        }
-        // Synth loops and classics render off the main thread so the tap
-        // responds instantly; the cached WAV must match the current format.
-        preparingPreviewId = song.id
-        val cache = File(context.cacheDir, "trending-preview-v3-${song.id}.wav")
-        scope.launch {
-            val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                if (TrendingLoops.isPreviewCacheValid(cache)) true
-                else {
-                    runCatching { cache.delete() }
-                    TrendingLoops.renderPreview(song, cache)
-                }
-            }
-            if (preparingPreviewId != song.id) return@launch // user moved on
-            preparingPreviewId = null
-            if (!rendered) {
-                note = "Preview could not be created on this device."
-                return@launch
-            }
-            val started = runCatching {
-                preview.reset()
-                preview.setDataSource(cache.absolutePath)
-                preview.isLooping = true
-                preview.prepare()
-                preview.start()
-                true
-            }.getOrDefault(false)
-            if (started) {
-                previewId = song.id
-            } else {
-                note = "Preview could not play on this device."
-            }
-        }
+        if (preparingId != null) return
+        note = null
+        preview.toggle(song)
     }
 
     // Fetch the open-license manifest from the repo so new songs appear
@@ -204,9 +168,9 @@ fun TrendingRoute(
     }
 
     fun sing(song: TrendingSong, instrumental: Boolean = false) {
-        if (preparingId != null || preparingPreviewId != null) return
+        if (preparingId != null) return
+        preview.stop()
         preparingId = song.id
-        stopPreview()
         progress = if (song.isRemote) 0.02f else -1f
         note = null
         scope.launch {
@@ -243,11 +207,21 @@ fun TrendingRoute(
                 } else {
                     relativePath = SessionLayout.backingFile("trending-${song.id}.wav")
                     val outFile = File(sessionFolder, relativePath)
-                    if (!TrendingLoops.render(song, outFile) || outFile.length() <= 44L) {
-                        error("render failed")
+                    withContext(Dispatchers.Default) {
+                        ensureActive()
+                        try {
+                            if (!TrendingLoops.render(song, outFile) || outFile.length() <= 44L) {
+                                error("render failed")
+                            }
+                            ensureActive()
+                        } catch (failure: Throwable) {
+                            outFile.delete()
+                            throw failure
+                        }
                     }
                     durationMs = TrendingLoops.durationMs(song)
                 }
+                ensureActive()
                 val edit = importBackingTrack(
                     sessionId,
                     relativePath,
@@ -269,7 +243,10 @@ fun TrendingRoute(
                     }
                 }
                 renameSession(sessionId, song.title)
+                ensureActive()
                 onOpen(sessionId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Throwable) {
                 note = "Could not ready that song. Check your internet and tap Sing again."
             } finally {
@@ -289,7 +266,7 @@ fun TrendingRoute(
         ) {
             PageHero(
                 title = copy.tabTrending,
-                body = "Sing-ready songs across Indian languages. Every entry here is a SwaraLab original or public domain — no copyright worries, sing and share freely.",
+                body = "Practice loops and synthesized guide arrangements across Indian languages, plus open-license recordings when available. Guides are not original vocals; check each recording's license before sharing.",
                 accent = SwaraColors.Rose,
             )
             if (refreshing) {
@@ -466,7 +443,7 @@ private fun ColumnScope.SongCard(
                         } else {
                             buildList {
                                 add("${song.raga} · ${song.tempoBpm} BPM · ${song.keyName}")
-                                add("${TrendingLoops.durationMs(song) / 1000}s loop")
+                                add("${TrendingLoops.durationMs(song) / 1000}s")
                                 add(song.language)
                             }.joinToString(" · ")
                         },
@@ -477,12 +454,27 @@ private fun ColumnScope.SongCard(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = song.license,
+                        text = when {
+                            song.isRemote -> song.license
+                            song.classicId != null -> "Public-domain composition · synthesized guide arrangement"
+                            else -> "SwaraLab synthesized practice loop · free to sing & share"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (song.isRemote) SwaraColors.Rose else SwaraColors.Teal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (!song.isRemote) {
+                        Text(
+                            text = if (song.classicId != null) {
+                                "Synthesized guide · not original vocals · preview is an excerpt"
+                            } else {
+                                "Synthesized practice loop · no original vocals"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SwaraColors.Muted,
+                        )
+                    }
                     if (TrendingLoops.lrcFor(song) != null) {
                         Text(
                             text = "Lyrics included · word-paint karaoke",
@@ -501,9 +493,10 @@ private fun ColumnScope.SongCard(
                             Text(
                                 when {
                                     previewing -> "■ Stop preview"
-                                    preparing -> "… preparing"
+                                    preparing -> "■ Cancel preparing"
                                     song.isRemote -> "▶ Hear the recording"
-                                    else -> "▶ Preview the loop"
+                                    song.classicId != null -> "▶ Preview guide excerpt"
+                                    else -> "▶ Preview practice loop"
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

@@ -14,8 +14,23 @@ class VoiceGymTest {
         val targets = VoiceGym.sargamTargets(261.626)
         assertEquals(5, targets.size)
         assertEquals(261.626, targets[0], 0.01)
-        assertEquals("Pa = 7 semitones (equal temperament)", 261.626 * 2.0.pow(7 / 12.0), targets[3], 0.01)
-        assertEquals("Dha = 9 semitones", 261.626 * 2.0.pow(9 / 12.0), targets[4], 0.01)
+        assertEquals("Re = 2 semitones", 261.626 * 2.0.pow(2 / 12.0), targets[1], 0.01)
+        assertEquals("Ga = 4 semitones", 261.626 * 2.0.pow(4 / 12.0), targets[2], 0.01)
+        assertEquals("Ma = 5 semitones", 261.626 * 2.0.pow(5 / 12.0), targets[3], 0.01)
+        assertEquals("Pa = 7 semitones (equal temperament)", 261.626 * 2.0.pow(7 / 12.0), targets[4], 0.01)
+    }
+
+    @Test
+    fun fullLadderAcceptsSaReGaMaPaAtEveryOfferedTonic() {
+        listOf(220.0, 261.626, 293.665).forEach { tonic ->
+            val coach = VoiceGym.SargamCoach(VoiceGym.sargamTargets(tonic), holdMsPerNote = 400L)
+            listOf(0, 2, 4, 5, 7).forEachIndexed { index, semitones ->
+                val pitch = tonic * 2.0.pow(semitones / 12.0)
+                repeat(10) { coach.onSample(voiced = true, pitchHz = pitch, dtMs = 40L) }
+                assertEquals(index + 1, coach.noteIndex)
+            }
+            assertTrue(coach.finished)
+        }
     }
 
     @Test

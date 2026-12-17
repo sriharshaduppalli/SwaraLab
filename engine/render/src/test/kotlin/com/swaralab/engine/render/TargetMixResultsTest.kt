@@ -15,6 +15,7 @@ import com.swaralab.domain.port.ExportResult
 import com.swaralab.domain.time.SystemClock
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -76,6 +77,14 @@ class TargetMixResultsTest {
                 val mixRms = rms(mixL, mixR)
                 rmsByTarget[target] = mixRms
                 assertTrue("Every target must render non-silent audio, $target=$mixRms", mixRms > 0.01f)
+                val expectedBytes = file.readBytes()
+                val requestOnly = engine.export(doc, ExportRequest(target, ExportKind.MIX))
+                assertTrue(requestOnly is ExportResult.Written)
+                assertArrayEquals(
+                    "A request target must change mastering, not only the filename",
+                    expectedBytes,
+                    File(sessionDir, (requestOnly as ExportResult.Written).relativePath).readBytes(),
+                )
             }
 
             val reels = rmsByTarget.getValue(PublishTarget.REELS)
@@ -100,6 +109,11 @@ class TargetMixResultsTest {
                 "Square/Wide sit between Master and Reels, square=$square master=$master reels=$reels",
                 square > master * 1.1f && square < reels * 0.95f,
             )
+            val intentional = doc.copy(publish = doc.publish.withTarget(PublishTarget.REELS).copy(loudnessLufs = -24f))
+            val custom = engine.export(intentional, ExportRequest(PublishTarget.REELS, ExportKind.MIX))
+            assertTrue(custom is ExportResult.Written)
+            val (customL, customR) = readStereoWav(File(sessionDir, (custom as ExportResult.Written).relativePath))
+            assertTrue("Same-target custom mastering must survive export", rms(customL, customR) < reels * 0.5f)
         } finally {
             root.deleteRecursively()
         }

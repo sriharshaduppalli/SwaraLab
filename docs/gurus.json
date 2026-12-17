@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "notifyEmail": "bysel.trader@gmail.com",
   "gurus": [
     {
       "id": "example-guru-template",

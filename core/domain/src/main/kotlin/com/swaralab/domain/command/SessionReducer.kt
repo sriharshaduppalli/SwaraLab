@@ -121,6 +121,11 @@ class SessionReducer(
         if (command.durationMs <= 0 || command.timelineStartMs < 0) {
             return SessionEdit.Rejected(RejectReason.EMPTY_CLIP)
         }
+        if (command.durationMs > Long.MAX_VALUE - command.timelineStartMs ||
+            (command.replaceUntilMs != null && command.replaceUntilMs <= command.timelineStartMs)
+        ) {
+            return SessionEdit.Rejected(RejectReason.INVALID_RANGE)
+        }
         val index = document.tracks.indexOfFirst { it.id == command.trackId }
         if (index < 0) return SessionEdit.Rejected(RejectReason.UNKNOWN_TRACK)
         val track = document.tracks[index]
@@ -136,12 +141,52 @@ class SessionReducer(
                 ?: (command.sourceInMs + command.durationMs).coerceAtLeast(command.durationMs),
             videoRelativePath = command.videoRelativePath,
         )
-        val existing = track.clips.map { clip ->
-            if (command.keepPreviousPreferred && clip.preferred) clip else clip.copy(preferred = false)
+        val replacementEnd = command.replaceUntilMs
+        val clips = if (replacementEnd == null) {
+            val existing = track.clips.map { previous ->
+                if (command.keepPreviousPreferred && previous.preferred) previous else previous.copy(preferred = false)
+            }
+            existing + clip
+        } else {
+            // Match render selection, including older sessions with no preferred flags.
+            val live = track.clips.filter { it.active }
+            val audibleIds = live.filter { it.preferred }.ifEmpty { live }.map { it.id }.toSet()
+            val heads = mutableListOf<ClipState>()
+            val tails = mutableListOf<ClipState>()
+            val existing = track.clips.map { previous ->
+                if (previous.id !in audibleIds) return@map previous
+                val previousEnd = previous.timelineStartMs +
+                    previous.durationMs.coerceAtMost(Long.MAX_VALUE - previous.timelineStartMs)
+                if (previousEnd <= command.timelineStartMs || previous.timelineStartMs >= replacementEnd) {
+                    // A newly preferred punch must not hide untouched fallback clips.
+                    return@map previous.copy(preferred = true)
+                }
+                fun fragment(start: Long, end: Long, label: String): ClipState = previous.copy(
+                    id = ids.newId(),
+                    timelineStartMs = start,
+                    sourceInMs = previous.sourceInMs + (start - previous.timelineStartMs),
+                    durationMs = end - start,
+                    sourceDurationMs = previous.usableSourceDurationMs,
+                    label = label,
+                    preferred = true,
+                    active = true,
+                    fadeInMs = previous.fadeInMs.coerceAtMost(end - start),
+                    fadeOutMs = previous.fadeOutMs.coerceAtMost(end - start),
+                )
+                if (previous.timelineStartMs < command.timelineStartMs) {
+                    heads += fragment(previous.timelineStartMs, command.timelineStartMs, "${track.name} · kept head")
+                }
+                if (previousEnd > replacementEnd) {
+                    tails += fragment(replacementEnd, previousEnd, "${track.name} · kept tail")
+                }
+                // Keep the entire original source recoverable, even for one-millisecond fragments.
+                previous.copy(active = false, preferred = false)
+            }
+            existing + heads + clip + tails
         }
         return SessionEdit.Applied(
             document.copy(
-                tracks = document.tracks.replaceAt(index, track.copy(clips = existing + clip)),
+                tracks = document.tracks.replaceAt(index, track.copy(clips = clips)),
             ),
         )
     }

@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
@@ -18,7 +17,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Renders a 9:16 lyric video from the finished mix. Lyrics stay inside the
+ * Renders a target-shaped lyric video from the finished mix. Lyrics stay inside the
  * Reels / Shorts / WhatsApp safe frame stored on the session.
  */
 object LyricVideoRenderer {
@@ -31,37 +30,41 @@ object LyricVideoRenderer {
     private data class AvcEncoderPlan(
         val name: String,
         val colorFormat: Int,
-        val semiPlanar: Boolean,
+        val size: ExportEncodingPolicy.Size,
+        val bitrate: Int,
     )
 
-    /**
-     * Pick an H.264 encoder that actually accepts the frame layout we feed it.
-     * Hardware encoders usually take NV12 (semi-planar); the common software
-     * encoder (c2.android.avc.encoder) only takes planar I420 — feeding it
-     * semi-planar produces no output, which left some devices with only the
-     * audio sidecar and no video file.
-     */
-    private fun pickAvcEncoder(): AvcEncoderPlan? {
+    /** Flexible YUV advertises image planes, not packed I420 input buffers. */
+    private fun avcEncoderPlans(frame: FrameFormat): List<AvcEncoderPlan> {
         val type = MediaFormat.MIMETYPE_VIDEO_AVC
-        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        var planarFallback: AvcEncoderPlan? = null
-        for (info in list.codecInfos) {
-            if (!info.isEncoder) continue
-            if (!info.supportedTypes.contains(type)) continue
-            val caps = runCatching { info.getCapabilitiesForType(type) }.getOrNull() ?: continue
-            val software = info.name.startsWith("c2.android") || info.name.startsWith("OMX.google")
-            if (!software && caps.colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar)) {
-                return AvcEncoderPlan(info.name, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar, semiPlanar = true)
-            }
-            if (planarFallback == null &&
-                (caps.colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) ||
-                    caps.colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible))
-            ) {
-                planarFallback = AvcEncoderPlan(info.name, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar, semiPlanar = false)
+        val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        return buildList {
+            for (size in ExportEncodingPolicy.sizes(frame)) {
+                for (info in codecs) {
+                    if (!info.isEncoder || type !in info.supportedTypes) continue
+                    val caps = runCatching { info.getCapabilitiesForType(type) }.getOrNull() ?: continue
+                    val video = caps.videoCapabilities ?: continue
+                    if (!runCatching { video.areSizeAndRateSupported(size.width, size.height, FPS.toDouble()) }
+                            .getOrDefault(false)) continue
+                    for (color in ExportEncodingPolicy.packedFormats(caps.colorFormats)) {
+                        val bitrate = video.bitrateRange.clamp(if (size.width * size.height >= 2_000_000) 8_000_000 else 4_000_000)
+                        val format = videoFormat(size, color, bitrate)
+                        if (runCatching { caps.isFormatSupported(format) }.getOrDefault(false)) {
+                            add(AvcEncoderPlan(info.name, color, size, bitrate))
+                        }
+                    }
+                }
             }
         }
-        return planarFallback
     }
+
+    private fun videoFormat(size: ExportEncodingPolicy.Size, color: Int, bitrate: Int) =
+        MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, size.width, size.height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, color)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+        }
 
     fun writeMp4(
         outFile: File,
@@ -72,63 +75,50 @@ object LyricVideoRenderer {
         clipOffsetMs: Long = 0L,
         score: Float? = null,
         onError: (String) -> Unit = {},
+        onProgress: (Float) -> Unit = {},
     ): Boolean {
-        if (left.isEmpty()) {
-            onError("The mix is silent, so there is nothing to render.")
-            return false
-        }
         val audioFile = File(outFile.parentFile ?: File("."), "${outFile.nameWithoutExtension}-audio.m4a")
-        return runCatching {
+        var success = false
+        try {
             outFile.parentFile?.mkdirs()
-            if (outFile.exists()) outFile.delete()
-            runCatching { audioFile.delete() }
-
+            check(!outFile.exists() || outFile.delete()) { "Could not replace the previous lyric export." }
+            check(!audioFile.exists() || audioFile.delete()) { "Could not remove the previous audio sidecar." }
             val frames = min(left.size, right.size)
+            require(frames > 0 && sampleRate > 0) { "There are no audio samples to render." }
             val durationUs = (frames * 1_000_000L) / sampleRate
-            val frameCount = ((durationUs * FPS) / 1_000_000L).toInt().coerceAtLeast(1)
-            val audioOk = CompactAudioEncoder.writeAacM4a(audioFile, sampleRate, left, right)
-            if (!audioOk) {
-                runCatching { audioFile.delete() }
-                onError("Could not encode the audio track.")
-                return@runCatching false
-            }
-
-            val plan = pickAvcEncoder()
-            if (plan == null) {
-                runCatching { audioFile.delete() }
-                onError("No H.264 video encoder is available on this device.")
-                return@runCatching false
-            }
-
-            // The card follows the session's frame format: 9:16 vertical by
-            // default, 1:1 for Square targets, 16:9 for Wide targets.
-            val frameW: Int
-            val frameH: Int
-            when (document.publish.frame) {
-                FrameFormat.SQUARE -> { frameW = WIDTH; frameH = WIDTH }
-                FrameFormat.LANDSCAPE -> { frameW = HEIGHT; frameH = WIDTH }
-                FrameFormat.VERTICAL -> { frameW = WIDTH; frameH = HEIGHT }
-            }
-
+            val frameCount = ((durationUs * FPS + 999_999L) / 1_000_000L).toInt().coerceAtLeast(1)
+            var audioError = "Could not encode the audio track."
+            check(CompactAudioEncoder.writeAacM4a(
+                audioFile, sampleRate, left, right,
+                onError = { audioError = it },
+                onProgress = { onProgress(it * 0.15f) },
+            )) { audioError }
             var encoder: MediaCodec? = null
             var muxer: MediaMuxer? = null
             var bitmap: Bitmap? = null
             var muxerStarted = false
-            var ok = false
-            var failure = "the encoder produced no video"
             try {
-                val codec = runCatching { MediaCodec.createByCodecName(plan.name) }
-                    .getOrElse { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }
-                encoder = codec
-                val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, frameW, frameH).apply {
-                    setInteger(MediaFormat.KEY_COLOR_FORMAT, plan.colorFormat)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                var selected: AvcEncoderPlan? = null
+                for (candidate in avcEncoderPlans(document.publish.frame)) {
+                    var attempted: MediaCodec? = null
+                    try {
+                        val created = MediaCodec.createByCodecName(candidate.name)
+                        attempted = created
+                        created.configure(videoFormat(candidate.size, candidate.colorFormat, candidate.bitrate),
+                            null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                        created.start()
+                        encoder = created
+                        selected = candidate
+                        break
+                    } catch (_: Exception) {
+                        runCatching { attempted?.stop() }
+                        runCatching { attempted?.release() }
+                    }
                 }
-                codec.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                codec.start()
-
+                val plan = checkNotNull(selected) { "No supported packed-YUV H.264 encoder/size could be started." }
+                val codec = checkNotNull(encoder)
+                val frameW = plan.size.width
+                val frameH = plan.size.height
                 val mux = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 muxer = mux
                 var videoTrack = -1
@@ -137,31 +127,30 @@ object LyricVideoRenderer {
                 var frameIndex = 0
                 var inputDone = false
                 var outputDone = false
-                var idlePolls = 0
-                val startedNs = System.nanoTime()
+                var videoSamples = 0
+                var reportedProgress = -1
+                val watchdog = EncoderWatchdog()
                 val frameBitmap = Bitmap.createBitmap(frameW, frameH, Bitmap.Config.ARGB_8888)
                 bitmap = frameBitmap
                 val canvas = Canvas(frameBitmap)
                 val pixels = IntArray(frameW * frameH)
                 val yuv = ByteArray(frameW * frameH * 3 / 2)
-                val samplesPerVideoFrame = (sampleRate / FPS).coerceAtLeast(1)
-
                 while (!outputDone) {
-                    if (System.nanoTime() - startedNs > 180_000_000_000L) {
-                        failure = "the encoder timed out"
-                        break
-                    }
+                    watchdog.checkActive()
                     if (!inputDone) {
                         val inIndex = codec.dequeueInputBuffer(20_000L)
                         if (inIndex >= 0) {
                             if (frameIndex >= frameCount) {
-                                codec.queueInputBuffer(inIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                codec.queueInputBuffer(inIndex, 0, 0, durationUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
                                 val ptsUs = (frameIndex * 1_000_000L) / FPS
-                                val sampleStart = (frameIndex * samplesPerVideoFrame).coerceIn(0, (frames - 1).coerceAtLeast(0))
-                                val sampleEnd = (sampleStart + samplesPerVideoFrame).coerceAtMost(frames)
+                                val sampleStart = (frameIndex.toLong() * sampleRate / FPS).toInt().coerceIn(0, frames - 1)
+                                val sampleEnd = ((frameIndex + 1L) * sampleRate / FPS).coerceAtMost(frames.toLong()).toInt()
                                 val progress = frameIndex.toFloat() / frameCount.coerceAtLeast(1)
+                                val designSize = ExportEncodingPolicy.sizes(document.publish.frame).first()
+                                canvas.save()
+                                canvas.scale(frameW.toFloat() / designSize.width, frameH.toFloat() / designSize.height)
                                 drawFrame(
                                     canvas = canvas,
                                     document = document,
@@ -172,61 +161,62 @@ object LyricVideoRenderer {
                                     sampleStart = sampleStart,
                                     sampleEnd = sampleEnd,
                                     score = score,
-                                    frameW = frameW,
-                                    frameH = frameH,
+                                    frameW = designSize.width,
+                                    frameH = designSize.height,
                                 )
-                                rgbToYuv(frameBitmap, pixels, yuv, plan.semiPlanar)
-                                val inBuf = codec.getInputBuffer(inIndex)
-                                if (inBuf != null) {
-                                    inBuf.clear()
-                                    inBuf.put(yuv)
-                                    codec.queueInputBuffer(inIndex, 0, yuv.size, ptsUs, 0)
-                                }
+                                canvas.restore()
+                                rgbToYuv(frameBitmap, pixels, yuv, plan.colorFormat == ExportEncodingPolicy.SEMI_PLANAR)
+                                val inBuf = checkNotNull(codec.getInputBuffer(inIndex)) { "Missing video input buffer." }
+                                inBuf.clear()
+                                check(inBuf.remaining() >= yuv.size) { "Video input buffer cannot hold a packed frame." }
+                                inBuf.put(yuv)
+                                codec.queueInputBuffer(inIndex, 0, yuv.size, ptsUs, 0)
                                 frameIndex += 1
                             }
+                            watchdog.progressed()
                         }
                     }
 
                     val outIndex = codec.dequeueOutputBuffer(info, 20_000L)
                     when {
                         outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            check(!muxerStarted) { "Video output format changed twice." }
                             videoTrack = mux.addTrack(codec.outputFormat)
                             audioTrack = addAacTrack(mux, audioFile)
                             mux.start()
                             muxerStarted = true
+                            watchdog.progressed()
                         }
                         outIndex >= 0 -> {
-                            idlePolls = 0
-                            val outBuf = codec.getOutputBuffer(outIndex)
-                            if (outBuf != null && info.size > 0 && muxerStarted && videoTrack >= 0) {
-                                outBuf.position(info.offset)
-                                outBuf.limit(info.offset + info.size)
-                                mux.writeSampleData(videoTrack, outBuf, info)
-                            }
-                            codec.releaseOutputBuffer(outIndex, false)
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                                outputDone = true
-                            }
-                        }
-                        else -> {
-                            if (inputDone && !outputDone) {
-                                idlePolls += 1
-                                if (idlePolls > 1_500) {
-                                    failure = "the encoder stalled after the last frame"
-                                    break
+                            try {
+                                if (ExportEncodingPolicy.isMediaSample(info.size, info.flags)) {
+                                    check(muxerStarted && videoTrack >= 0) { "Video sample arrived before its format." }
+                                    val outBuf = checkNotNull(codec.getOutputBuffer(outIndex))
+                                    outBuf.position(info.offset)
+                                    outBuf.limit(info.offset + info.size)
+                                    mux.writeSampleData(videoTrack, outBuf, info)
+                                    videoSamples++
+                                    watchdog.progressed()
+                                    val percent = (videoSamples * 100L / frameCount).coerceAtMost(99).toInt()
+                                    if (percent > reportedProgress) {
+                                        reportedProgress = percent
+                                        onProgress(0.15f + percent / 100f * 0.8f)
+                                    }
                                 }
+                                outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                            } finally {
+                                codec.releaseOutputBuffer(outIndex, false)
                             }
                         }
                     }
                 }
 
-                if (muxerStarted && audioTrack >= 0) {
-                    copyAacSamples(mux, audioTrack, audioFile)
-                }
-                ok = outputDone && muxerStarted && videoTrack >= 0
-            } catch (t: Throwable) {
-                failure = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-                android.util.Log.e(TAG, "Lyric video render failed", t)
+                check(muxerStarted && videoSamples > 0 && audioTrack >= 0) { "The encoder produced no video." }
+                check(copyAacSamples(mux, audioTrack, audioFile) > 0) { "The audio track is empty." }
+                muxerStarted = false
+                mux.stop()
+                mux.release()
+                muxer = null
             } finally {
                 runCatching { encoder?.stop() }
                 runCatching { encoder?.release() }
@@ -234,18 +224,18 @@ object LyricVideoRenderer {
                 runCatching { muxer?.release() }
                 bitmap?.recycle()
             }
-            if (ok && (!outFile.isFile || outFile.length() <= 0L)) ok = false
-            if (!ok) {
-                runCatching { audioFile.delete() }
-                runCatching { outFile.delete() }
-                onError("Lyric video render failed: $failure")
-            }
-            ok
-        }.getOrElse { t ->
+            EncodedMediaValidator.requireTracks(outFile, durationUs, video = true)
+            check(!audioFile.exists() || audioFile.delete()) { "Could not clean up the audio sidecar." }
+            onProgress(1f)
+            success = true
+            return true
+        } catch (t: Exception) {
             android.util.Log.e(TAG, "Lyric video render crashed", t)
-            runCatching { audioFile.delete() }
             onError("Lyric video render failed: ${t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName}")
-            false
+            return false
+        } finally {
+            runCatching { audioFile.delete() }
+            if (!success) runCatching { outFile.delete() }
         }
     }
 
@@ -464,28 +454,43 @@ object LyricVideoRenderer {
 
     private fun addAacTrack(muxer: MediaMuxer, aacFile: File): Int {
         val extractor = android.media.MediaExtractor()
-        extractor.setDataSource(aacFile.absolutePath)
-        val format = extractor.getTrackFormat(0)
-        extractor.release()
-        return muxer.addTrack(format)
+        try {
+            extractor.setDataSource(aacFile.absolutePath)
+            return muxer.addTrack(extractor.getTrackFormat(aacTrack(extractor)))
+        } finally {
+            extractor.release()
+        }
     }
 
-    private fun copyAacSamples(muxer: MediaMuxer, track: Int, aacFile: File) {
+    private fun aacTrack(extractor: android.media.MediaExtractor): Int =
+        (0 until extractor.trackCount).firstOrNull {
+            extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_AAC
+        } ?: error("No AAC audio track was encoded.")
+
+    private fun copyAacSamples(muxer: MediaMuxer, track: Int, aacFile: File): Int {
         val extractor = android.media.MediaExtractor()
-        extractor.setDataSource(aacFile.absolutePath)
-        extractor.selectTrack(0)
-        val buffer = ByteBuffer.allocate(64 * 1024)
-        val info = MediaCodec.BufferInfo()
-        while (true) {
-            val size = extractor.readSampleData(buffer, 0)
-            if (size < 0) break
-            info.offset = 0
-            info.size = size
-            info.presentationTimeUs = extractor.sampleTime
-            info.flags = extractor.sampleFlags
-            muxer.writeSampleData(track, buffer, info)
-            extractor.advance()
+        try {
+            extractor.setDataSource(aacFile.absolutePath)
+            extractor.selectTrack(aacTrack(extractor))
+            val buffer = ByteBuffer.allocate(64 * 1024)
+            val info = MediaCodec.BufferInfo()
+            var samples = 0
+            while (true) {
+                buffer.clear()
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                if (size > 0) {
+                    info.set(0, size, extractor.sampleTime,
+                        if (extractor.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC != 0)
+                            MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                    muxer.writeSampleData(track, buffer, info)
+                    samples++
+                }
+                if (!extractor.advance()) break
+            }
+            return samples
+        } finally {
+            extractor.release()
         }
-        extractor.release()
     }
 }

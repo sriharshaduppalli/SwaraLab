@@ -1,6 +1,7 @@
 package com.swaralab.domain.learn
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -33,5 +34,31 @@ class GuruManifestTest {
         assertTrue(GuruManifestParser.parse("").isEmpty())
         assertTrue(GuruManifestParser.parse("{\"gurus\":42}").isEmpty())
         assertTrue(GuruManifestParser.parse("garbage").isEmpty())
+    }
+
+    @Test
+    fun emptyFeedIsValidButBrokenOrUnsupportedFeedIsNot() {
+        val manifest = GuruManifestParser.parseManifestOrNull(
+            """{"version":1,"gurus":[],"notifyEmail":"lessons@example.org"}""",
+        )
+        assertEquals(emptyList<GuruProfile>(), manifest?.gurus)
+        assertEquals("lessons@example.org", manifest?.notifyEmail)
+        assertNull(GuruManifestParser.parseManifestOrNull("garbage"))
+        assertNull(GuruManifestParser.parseManifestOrNull("""{"version":2,"gurus":[]}"""))
+    }
+
+    @Test
+    fun contactButtonsHaveDistinctValidatedDestinations() {
+        val guru = GuruProfile(
+            id = "test", name = "Test Teacher", bookingUrl = "https://example.org/book",
+            whatsappNumber = "+91 98765 43210", contactEmail = "teacher@example.org",
+        )
+        val links = guru.contactLinks()
+        assertEquals("https://example.org/book", links[GuruContactChannel.BOOKING])
+        assertEquals("https://wa.me/919876543210", links[GuruContactChannel.WHATSAPP])
+        assertEquals("mailto:teacher@example.org", links[GuruContactChannel.EMAIL])
+        assertTrue(guru.copy(
+            bookingUrl = "javascript:alert(1)", whatsappNumber = "123", contactEmail = "bad",
+        ).contactLinks().isEmpty())
     }
 }

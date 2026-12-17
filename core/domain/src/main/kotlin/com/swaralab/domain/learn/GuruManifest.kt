@@ -41,11 +41,32 @@ object GuruManifestParser {
         isLenient = true
     }
 
-    /** Tolerant parse; only [GuruProfile.enabled] entries with identity are returned. */
+    /** Enabled is listing availability, not evidence of independently verified credentials. */
     fun parse(raw: String): List<GuruProfile> = parseManifest(raw).gurus
         .filter { it.enabled && it.id.isNotBlank() && it.name.isNotBlank() }
 
-    fun parseManifest(raw: String): GuruManifest = runCatching {
+    /** Distinguish an intentional empty list from a broken response when refreshing the cache. */
+    fun parseManifestOrNull(raw: String): GuruManifest? = runCatching {
         json.decodeFromString<GuruManifest>(raw)
-    }.getOrDefault(GuruManifest())
+    }.getOrNull()?.takeIf { it.version == 1 }
+
+    fun parseManifest(raw: String): GuruManifest = parseManifestOrNull(raw) ?: GuruManifest()
+}
+
+enum class GuruContactChannel { BOOKING, WHATSAPP, EMAIL }
+
+/** Choosing a contact button must never silently open a different channel. */
+fun GuruProfile.contactLinks(): Map<GuruContactChannel, String> = buildMap {
+    bookingUrl?.trim()?.takeIf { url ->
+        runCatching {
+            val uri = java.net.URI(url)
+            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+        }.getOrDefault(false)
+    }?.let { put(GuruContactChannel.BOOKING, it) }
+    whatsappNumber?.filter { it in '0'..'9' }?.takeIf { it.length in 7..15 }?.let {
+        put(GuruContactChannel.WHATSAPP, "https://wa.me/$it")
+    }
+    contactEmail?.trim()?.takeIf { it.matches(Regex("[^\\s@?&#]+@[^\\s@?&#]+\\.[^\\s@?&#]+")) }?.let {
+        put(GuruContactChannel.EMAIL, "mailto:$it")
+    }
 }

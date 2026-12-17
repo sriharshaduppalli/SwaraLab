@@ -13,7 +13,7 @@ object VoiceGym {
 
     /** Ascending Sa Re Ga Ma Pa from [tonicHz] (major scale degrees). */
     fun sargamTargets(tonicHz: Double): List<Double> =
-        listOf(0, 2, 4, 7, 9).map { tonicHz * 2.0.pow(it / 12.0) }
+        listOf(0, 2, 4, 5, 7).map { tonicHz * 2.0.pow(it / 12.0) }
 
     /** Interval helper for arbitrary target notes. */
     fun noteHz(tonicHz: Double, semitones: Int): Double =

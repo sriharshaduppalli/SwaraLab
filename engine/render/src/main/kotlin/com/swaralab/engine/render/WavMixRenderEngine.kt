@@ -45,11 +45,22 @@ class WavMixRenderEngine(
         onProgress: (Float) -> Unit,
     ): ExportResult =
         withContext(Dispatchers.IO) {
+            // CameraMixMuxer starts at the source video's beginning; slicing only
+            // the audio would export the wrong picture and break synchronization.
+            if (request.kind == ExportKind.VIDEO &&
+                (request.clipStartMs > 0L || request.clipDurationMs > 0L)
+            ) {
+                return@withContext ExportResult.Waiting(
+                    "Camera video clip trimming is not supported yet. Export a lyric video for this clip, " +
+                        "or clear the clip window and export the full camera video.",
+                )
+            }
+            val exportDocument = ExportEncodingPolicy.documentForTarget(document, request.target)
             val sessionFolder = File(projectsRoot, document.id)
             val targetSampleRate = 48_000
             onProgress(0.05f)
 
-            val rawStereo = renderStereo(document, sessionFolder, targetSampleRate)
+            val rawStereo = renderStereo(exportDocument, sessionFolder, targetSampleRate)
                 ?: return@withContext ExportResult.Waiting(
                     "Record at least one vocal take on the Sing stage before mixing.",
                 )
@@ -93,12 +104,17 @@ class WavMixRenderEngine(
                     val fileName = "$safeTitle-${request.target.name.lowercase()}.m4a"
                     val relativePath = SessionLayout.exportFile(fileName)
                     val outFile = File(sessionFolder, relativePath).also { it.parentFile?.mkdirs() }
-                    // WhatsApp has a hard share limit; keep the compact file under it.
+                    // This is our export budget, not a claim about a service's current limits.
                     val sizeCap = if (request.target == PublishTarget.WHATSAPP) 15_000_000L else null
-                    if (CompactAudioEncoder.writeAacM4a(outFile, targetSampleRate, stereo.left, stereo.right, maxBytes = sizeCap)) {
+                    var compactError: String? = null
+                    if (CompactAudioEncoder.writeAacM4a(
+                            outFile, targetSampleRate, stereo.left, stereo.right, maxBytes = sizeCap,
+                            onError = { compactError = it },
+                            onProgress = { onProgress(0.45f + it * 0.54f) },
+                        )) {
                         ExportResult.Written(relativePath = relativePath, durationMs = durationMs)
                     } else {
-                        ExportResult.Waiting("Could not encode compact audio on this device.")
+                        ExportResult.Waiting(compactError ?: "Could not encode compact audio on this device.")
                     }
                 }
                 ExportKind.VIDEO -> {
@@ -136,13 +152,14 @@ class WavMixRenderEngine(
                     var lyricError: String? = null
                     if (LyricVideoRenderer.writeMp4(
                             outFile = outFile,
-                            document = document,
+                            document = exportDocument,
                             left = stereo.left,
                             right = stereo.right,
                             sampleRate = targetSampleRate,
                             clipOffsetMs = request.clipStartMs.coerceAtLeast(0L),
                             score = bestTakeScore(sessionFolder),
                             onError = { lyricError = it },
+                            onProgress = { onProgress(0.45f + it * 0.54f) },
                         )
                     ) {
                         ExportResult.Written(
@@ -221,7 +238,7 @@ class WavMixRenderEngine(
                     }
                     ExportResult.Written(relativePath = primary, durationMs = durationMs)
                 }
-            }.also { onProgress(1f) }
+            }.also { if (it is ExportResult.Written) onProgress(1f) }
         }
 
     override suspend fun preview(document: SessionDocument, maxDurationMs: Long): MixPreview? =

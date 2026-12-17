@@ -130,4 +130,5 @@ dependencies {
     implementation(libs.splashscreen)
     implementation("androidx.core:core-ktx:1.16.0")
     debugImplementation(libs.compose.ui.tooling)
+    testImplementation(libs.junit)
 }

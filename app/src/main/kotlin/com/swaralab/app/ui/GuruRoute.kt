@@ -31,7 +31,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.swaralab.domain.learn.GuruContactChannel
 import com.swaralab.domain.learn.GuruProfile
+import com.swaralab.domain.learn.contactLinks
 import com.swaralab.ui.BoothCanvas
 import com.swaralab.ui.PageHero
 import com.swaralab.ui.SwaraColors
@@ -82,32 +84,20 @@ fun GuruRoute(
         }.onFailure { note = "Could not open an email app on this phone." }
     }
 
-    fun book(guru: GuruProfile) {
-        val targets = buildList {
-            guru.bookingUrl?.let { add(it) }
-            guru.whatsappNumber?.let { number ->
-                add(
-                    "https://wa.me/" + number.filter { it.isDigit() } +
-                        "?text=" + Uri.encode("Hi ${guru.name}, I found you on SwaraLab and would like to book a 1-on-1 singing class."),
-                )
-            }
-            guru.contactEmail?.let { email ->
-                add(
-                    "mailto:$email?subject=" +
-                        Uri.encode("SwaraLab class booking — ${guru.name}"),
-                )
-            }
-        }
+    fun book(guru: GuruProfile, channel: GuruContactChannel? = null) {
+        val links = guru.contactLinks()
+        val targets = if (channel == null) links.values.toList() else listOfNotNull(links[channel])
         note = null
         for (target in targets) {
             val opened = runCatching {
+                val action = if (target.startsWith("mailto:")) Intent.ACTION_SENDTO else Intent.ACTION_VIEW
                 context.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    Intent(action, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }.isSuccess
             if (opened) return
         }
-        note = "Could not open a booking app on this phone. Contact ${guru.name} from their source page instead."
+        note = "Could not open this contact option. Try another contact method on ${guru.name}'s profile."
     }
 
     BoothCanvas(intensity = 0.5f, modifier = modifier) {
@@ -166,18 +156,28 @@ fun GuruRoute(
                 ) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "Our first verified teachers are being onboarded",
+                            "Teachers are being verified",
                             style = MaterialTheme.typography.titleMedium,
                             color = SwaraColors.Ink,
                         )
                         Text(
-                            "Every teacher here is checked by the SwaraLab team before they are listed: experience, teaching languages, and class format. Meanwhile, keep training in the Voice Gym — the fundamentals you build there are exactly what a guru will expect on day one.",
+                            "We only list teachers after identity and class format are checked — no fake profiles. Join the waitlist and we will email you when bookings open. Meanwhile, practise free in the Voice Gym.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = SwaraColors.Muted,
                         )
                         if (notifyEmail != null) {
-                            OutlinedButton(onClick = ::joinWaitlist, modifier = Modifier.fillMaxWidth()) {
-                                Text("Tell me when teachers arrive", maxLines = 1)
+                            Button(onClick = ::joinWaitlist, modifier = Modifier.fillMaxWidth()) {
+                                Text("Join the mentor waitlist", maxLines = 1)
+                            }
+                            Text(
+                                "Opens your email app to $notifyEmail",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SwaraColors.Muted,
+                            )
+                        }
+                        if (onOpenVoiceGym != null) {
+                            OutlinedButton(onClick = onOpenVoiceGym, modifier = Modifier.fillMaxWidth()) {
+                                Text("Practise in Voice Gym", maxLines = 1)
                             }
                         }
                     }
@@ -250,6 +250,7 @@ fun GuruRoute(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { book(guru) },
+                                enabled = guru.contactLinks().isNotEmpty(),
                                 modifier = Modifier.weight(1f),
                             ) { Text("Book a class", maxLines = 1) }
                             OutlinedButton(
@@ -278,6 +279,10 @@ fun GuruRoute(
                     profileGuru = null
                     book(guru)
                 },
+                onContact = { channel ->
+                    profileGuru = null
+                    book(guru, channel)
+                },
                 onDismiss = { profileGuru = null },
             )
         }
@@ -289,8 +294,10 @@ fun GuruRoute(
 private fun TeacherProfileSheet(
     guru: GuruProfile,
     onBook: () -> Unit,
+    onContact: (GuruContactChannel) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val links = guru.contactLinks()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = SwaraColors.Card.copy(alpha = 0.98f),
@@ -351,28 +358,28 @@ private fun TeacherProfileSheet(
                 )
             }
             Text(
-                text = "Verified by the SwaraLab team · booked and paid directly with the teacher · no commission",
+                text = "Independent teacher · confirm availability and fees directly · SwaraLab takes no commission",
                 style = MaterialTheme.typography.labelSmall,
                 color = SwaraColors.Muted,
             )
-            if (guru.bookingUrl != null) {
-                Button(onClick = onBook, modifier = Modifier.fillMaxWidth()) {
+            if (GuruContactChannel.BOOKING in links) {
+                Button(onClick = { onContact(GuruContactChannel.BOOKING) }, modifier = Modifier.fillMaxWidth()) {
                     Text("Book a class online", maxLines = 1)
                 }
-            } else if (guru.whatsappNumber != null || guru.contactEmail != null) {
+            } else if (links.isNotEmpty()) {
                 Button(onClick = onBook, modifier = Modifier.fillMaxWidth()) {
                     Text("Book a class", maxLines = 1)
                 }
             }
-            guru.whatsappNumber?.let { number ->
+            guru.whatsappNumber?.takeIf { GuruContactChannel.WHATSAPP in links }?.let { number ->
                 OutlinedButton(
-                    onClick = onBook,
+                    onClick = { onContact(GuruContactChannel.WHATSAPP) },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("WhatsApp $number", maxLines = 1) }
             }
-            guru.contactEmail?.let { email ->
+            guru.contactEmail?.takeIf { GuruContactChannel.EMAIL in links }?.let { email ->
                 OutlinedButton(
-                    onClick = onBook,
+                    onClick = { onContact(GuruContactChannel.EMAIL) },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Email $email", maxLines = 1) }
             }

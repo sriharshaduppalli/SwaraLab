@@ -226,7 +226,7 @@ object AppCopySet {
         openStage = "Open the stage",
         singerOnPhone = "Singer on this phone",
         inTune = "In tune",
-        inviteEmpty = "After a take, send a duet pack from Mix & Save so a friend can sing the other part.",
+        inviteEmpty = "No packs here yet. After your take, open Mix & Save → Invite a friend. They open the .swaralab file here to sing the other part — lyrics and backing travel with the pack.",
         sampleLyrics = "Warm-up with sample lines",
         inviteFriend = "Open a duet pack",
         firstOpenTitle = "This phone is the booth",

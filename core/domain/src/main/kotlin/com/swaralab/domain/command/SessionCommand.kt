@@ -38,6 +38,8 @@ sealed interface SessionCommand {
         val videoRelativePath: String? = null,
         val sourceInMs: Long = 0L,
         val sourceDurationMs: Long = 0L,
+        /** Atomically replace audible clips in [timelineStartMs, replaceUntilMs); null appends normally. */
+        val replaceUntilMs: Long? = null,
     ) : SessionCommand
 
     data class DeleteClip(

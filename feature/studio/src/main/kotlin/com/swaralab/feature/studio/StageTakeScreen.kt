@@ -202,7 +202,7 @@ fun StageTakeScreen(
             onEffectChange = onEffectChange,
             modifier = modifier,
         )
-        is StageTakeState.Review -> ReviewStage(state, punchStartMs, onRetakeLine, onSave, onShare, onRetry, modifier)
+        is StageTakeState.Review -> ReviewStage(state, onRetakeLine, onSave, onShare, onRetry, modifier)
         is StageTakeState.Error -> ErrorStage(state.message, error, onRetry, onBack, onPickTrack, onRequestPermission, modifier)
     }
 }
@@ -687,7 +687,6 @@ private fun ScoreBar(label: String, value: Float) {
 @Composable
 private fun ReviewStage(
     state: StageTakeState.Review,
-    punchStartMs: Long,
     onRetakeLine: (startMs: Long, endMs: Long) -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
@@ -722,7 +721,7 @@ private fun ReviewStage(
         }
         Spacer(Modifier.height(12.dp))
         Text(
-            text = if (state.analyzing && detailed == null) {
+            text = if (state.analyzing || (detailed?.voicedFrames ?: 0) == 0) {
                 "—"
             } else {
                 "${(detailed?.overall ?: state.score ?: 0f).toInt()}"
@@ -730,7 +729,13 @@ private fun ReviewStage(
             style = MaterialTheme.typography.displayLarge,
             color = MaterialTheme.colorScheme.primary,
         )
-        Text("Overall score", color = SwaraColors.Muted)
+        Text("Vocal indicators", color = SwaraColors.Muted)
+        Text(
+            "Reference-free estimates, not song or lyric correctness. Pitch measures closeness to the nearest semitone.",
+            color = SwaraColors.Muted,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center,
+        )
         Text(
             text = formatDuration(state.durationMs),
             color = SwaraColors.Muted,
@@ -747,9 +752,23 @@ private fun ReviewStage(
         }
         if (detailed != null) {
             Spacer(Modifier.height(20.dp))
-            ScoreBar("Pitch accuracy", detailed.pitchAccuracy)
-            ScoreBar("Timing", detailed.timing)
-            ScoreBar("Stability", detailed.stability)
+            if (detailed.voicedFrames == 0) {
+                Text(
+                    if (detailed.observedFrames == 0) "No audio frames available to analyze."
+                    else "No confident voice detected. These indicators cannot assess this take.",
+                    color = SwaraColors.Muted,
+                )
+            }
+            ScoreBar(
+                if (detailed.scaleAware) {
+                    "Scale fit (${detailed.keyName ?: "key"})"
+                } else {
+                    "Semitone proximity"
+                },
+                detailed.pitchAccuracy,
+            )
+            ScoreBar(if (detailed.timingUsesLyrics) "Voice near lyric starts" else "Voiced-frame coverage", detailed.timing)
+            ScoreBar("Local pitch steadiness", detailed.stability)
             if (detailed.sections.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
                 Text(
@@ -769,7 +788,7 @@ private fun ReviewStage(
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(
-                            "P ${section.pitch.toInt()} · T ${section.timing.toInt()}",
+                            "${if (detailed.scaleAware) "Scale" else "Semitone"} ${section.pitch.toInt()} · Voice ${section.timing.toInt()}",
                             color = SwaraColors.Muted,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -785,19 +804,24 @@ private fun ReviewStage(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "Tap a weak line to re-sing just that part.",
+                    if (detailed.scaleAware) {
+                        "Observed audio only. Line indicators combine scale fit in ${detailed.keyName ?: "key"} and voiced coverage. Tap a line to save this take and re-record that window."
+                    } else {
+                        "Observed audio only. Line indicators combine semitone proximity and voiced coverage. Tap a line to save this take and re-record that window."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = SwaraColors.Muted,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 detailed.lines.forEach { line ->
-                    val absoluteStart = punchStartMs + line.startMs
-                    val absoluteEnd = punchStartMs + line.endMs
-                    val tappable = line.startMs >= 0L && absoluteEnd > absoluteStart
-                    val (label, tint) = when {
-                        line.overall >= 85f -> "Good" to SwaraColors.Teal
-                        line.overall >= 65f -> "OK" to SwaraColors.Gold
-                        else -> "Re-sing" to SwaraColors.Rose
+                    val endMs = minOf(line.endMs, state.durationMs)
+                    val tappable = !state.analyzing && line.startMs >= 0L && endMs > line.startMs
+                    val label = if (line.voicedRatio == 0f) "No voice" else "Voice ${(line.voicedRatio * 100).toInt()}%"
+                    val tint = when {
+                        line.voicedRatio == 0f -> SwaraColors.Muted
+                        line.overall >= 85f -> SwaraColors.Teal
+                        line.overall >= 65f -> SwaraColors.Gold
+                        else -> SwaraColors.Rose
                     }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -806,7 +830,7 @@ private fun ReviewStage(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
-                            .let { if (tappable) it.clickable { onRetakeLine(absoluteStart, absoluteEnd) } else it },
+                            .let { if (tappable) it.clickable { onRetakeLine(line.startMs, endMs) } else it },
                     ) {
                         Row(
                             Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

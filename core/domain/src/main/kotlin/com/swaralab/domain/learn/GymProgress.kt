@@ -63,11 +63,12 @@ object GymProgressBook {
     fun withSustain(progress: GymProgress, todayEpochDay: Long, steadyMs: Long): GymProgress =
         record(progress.copy(sustainBestMs = maxOf(progress.sustainBestMs, steadyMs.coerceAtLeast(0L))), todayEpochDay)
 
-    /** Marks a curriculum level completed — idempotent per level. */
+    /** Records a coaching milestone, not a certification; retries are idempotent. */
     fun completeLevel(progress: GymProgress, todayEpochDay: Long, level: Int): GymProgress {
-        val already = progress.levelsDone.contains(level)
-        val withLevel = if (already) progress else progress.copy(levelsDone = (progress.levelsDone + level).sorted())
-        return record(withLevel, todayEpochDay)
+        if (level in progress.levelsDone || !GymCurriculum.isLevelUnlocked(level, progress.levelsDone.toSet())) {
+            return progress
+        }
+        return record(progress.copy(levelsDone = (progress.levelsDone + level).sorted()), todayEpochDay)
     }
 }
 
@@ -78,6 +79,10 @@ class GymProgressCodec {
     fun encode(progress: GymProgress): String =
         json.encodeToString(GymProgress.serializer(), progress)
 
+    /** Strict reads let writers distinguish a missing history from a damaged one. */
+    fun decodeChecked(raw: String): GymProgress =
+        json.decodeFromString(GymProgress.serializer(), raw)
+
     fun decode(raw: String): GymProgress =
-        runCatching { json.decodeFromString(GymProgress.serializer(), raw) }.getOrDefault(GymProgress())
+        runCatching { decodeChecked(raw) }.getOrDefault(GymProgress())
 }

@@ -1,12 +1,14 @@
 package com.swaralab.domain.audio
 
 import com.swaralab.domain.model.LyricLine
+import com.swaralab.domain.model.ScaleMode
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sqrt
+import kotlin.math.pow
+import kotlin.math.round
 
 data class PitchSample(
     val timestampMs: Long,
@@ -26,14 +28,25 @@ data class SectionScore(
 
 data class DetailedScore(
     val overall: Float,
+    /**
+     * Legacy API name. With [scaleAware] true this is proximity to the session
+     * key/raga scale; otherwise nearest equal-tempered semitone. Never a full
+     * licensed-melody match without a reference track.
+     */
     val pitchAccuracy: Float,
     val timing: Float,
     val stability: Float,
     val sections: List<SectionScore> = emptyList(),
     val lines: List<LineScore> = emptyList(),
+    val observedFrames: Int = 0,
+    val voicedFrames: Int = 0,
+    val timingUsesLyrics: Boolean = false,
+    /** True when pitchAccuracy was judged against the song's key/scale. */
+    val scaleAware: Boolean = false,
+    val keyName: String? = null,
 )
 
-/** Score of one timed lyric line. startMs/endMs are relative to the take start. */
+/** Observed portion of a timed lyric line, clipped to the take; indices refer to the original lyrics. */
 data class LineScore(
     val lineIndex: Int,
     val text: String,
@@ -45,7 +58,12 @@ data class LineScore(
 )
 
 /**
- * On-device take score. Pitch accuracy 40, stability 30, lyric timing 30.
+ * Vocal indicators for a take. Prefer [keyName]/[scaleMode] so pitch is judged
+ * against the song's scale (Sa–Ni of that raga/key), not an arbitrary nearby
+ * piano key. Still cannot prove the singer sang the licensed commercial melody
+ * without a reference track — that remains out of scope.
+ *
+ * Weights: scale/semitone fit 40, local steadiness 30, lyric-onset timing 30.
  */
 object PitchScorer {
     private val detector = AutocorrelationPitchDetector()
@@ -54,35 +72,37 @@ object PitchScorer {
         dryVocal: File,
         lyrics: List<LyricLine> = emptyList(),
         punchStartMs: Long = 0L,
-    ): Float = detailed(dryVocal, lyrics, punchStartMs).overall
+        keyName: String? = null,
+        scaleMode: ScaleMode? = null,
+    ): Float = detailed(dryVocal, lyrics, punchStartMs, keyName = keyName, scaleMode = scaleMode).overall
 
     fun detailed(
         dryVocal: File,
         lyrics: List<LyricLine> = emptyList(),
         punchStartMs: Long = 0L,
         hopMs: Int = 30,
+        keyName: String? = null,
+        scaleMode: ScaleMode? = null,
     ): DetailedScore {
         val pcm = WavPcm.readMono(dryVocal) ?: return DetailedScore(0f, 0f, 0f, 0f)
-        val contour = contourSamples(pcm, hopMs)
-        val pitch = pitchAccuracy(contour)
-        val stability = stabilityFromSamples(contour)
-        val timing = timingFromSamples(contour, lyrics, punchStartMs)
-        return DetailedScore(
-            overall = (pitch * 0.4f + stability * 0.3f + timing * 0.3f).coerceIn(0f, 100f),
-            pitchAccuracy = pitch,
-            timing = timing,
-            stability = stability,
-            sections = sectionScores(contour, lyrics, punchStartMs, hopMs),
-            lines = lineScores(contour, lyrics, punchStartMs, hopMs),
+        return detailedFromSamples(
+            contourSamples(pcm, hopMs),
+            lyrics,
+            punchStartMs,
+            hopMs,
+            keyName = keyName,
+            scaleMode = scaleMode,
         )
     }
 
     fun contourSamples(pcm: MonoPcm, hopMs: Int = 30): List<PitchSample> {
-        val hop = ((pcm.sampleRate * hopMs) / 1000).coerceAtLeast(1)
-        val window = (pcm.sampleRate * 40 / 1000).coerceAtLeast(hop)
+        require(hopMs > 0) { "hopMs must be positive" }
+        if (pcm.sampleRate <= 0) return emptyList()
+        val hop = ((pcm.sampleRate.toLong() * hopMs) / 1000).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+        val window = (pcm.sampleRate.toLong() * 40 / 1000).coerceIn(hop.toLong(), Int.MAX_VALUE.toLong()).toInt()
         val out = ArrayList<PitchSample>(pcm.samples.size / hop + 1)
         var i = 0
-        while (i + window <= pcm.samples.size) {
+        while (i <= pcm.samples.size - window) {
             val slice = pcm.samples.copyOfRange(i, i + window)
             val ts = (i * 1000L) / pcm.sampleRate
             val sample = detector.process(slice, pcm.sampleRate, ts)
@@ -95,12 +115,46 @@ object PitchScorer {
     fun contour(pcm: MonoPcm, hopMs: Int = 30): List<Float> =
         contourSamples(pcm, hopMs).map { it.frequencyHz }
 
-    fun pitchAccuracy(samples: List<PitchSample>): Float {
-        val voiced = samples.filter { it.frequencyHz > 70f && it.confidence > 0.55f }
-        if (voiced.isEmpty()) return 40f
+    private fun isVoiced(sample: PitchSample): Boolean =
+        sample.frequencyHz.isFinite() && sample.frequencyHz > 70f &&
+            sample.confidence.isFinite() && sample.confidence > 0.55f
+
+    private fun ordered(samples: List<PitchSample>): List<PitchSample> =
+        samples.filter { it.timestampMs >= 0L && it.timestampMs < Long.MAX_VALUE }
+            .sortedBy { it.timestampMs }
+            .distinctBy { it.timestampMs }
+
+    private fun endOf(samples: List<PitchSample>, hopMs: Int): Long {
+        require(hopMs > 0) { "hopMs must be positive" }
+        return samples.last().timestampMs.coerceAtMost(Long.MAX_VALUE - hopMs) + hopMs
+    }
+
+    /** Legacy nearest-semitone score; prefer [pitchFit] with a key when available. */
+    fun pitchAccuracy(samples: List<PitchSample>): Float = pitchFit(samples, keyName = null, scaleMode = null)
+
+    /**
+     * Pitch fit: when [keyName] is set, cents to the nearest degree of that
+     * key/raga scale (any octave). Without a key, cents to the nearest piano
+     * semitone. Out-of-scale notes are penalized hard so wrong-raga singing
+     * cannot look "in tune" just by sitting near some random semitone.
+     */
+    fun pitchFit(
+        samples: List<PitchSample>,
+        keyName: String? = null,
+        scaleMode: ScaleMode? = null,
+    ): Float {
+        val voiced = samples.filter(::isVoiced)
+        if (voiced.isEmpty()) return 0f
+        val targets = scaleTargetHz(keyName, scaleMode)
         var total = 0f
         for (s in voiced) {
-            val cents = abs(s.centsOffset ?: 35f).coerceIn(0f, 50f)
+            val cents = if (targets != null) {
+                centsToNearest(s.frequencyHz, targets).coerceIn(0f, 50f)
+            } else {
+                val midi = 69.0 + 12.0 * ln(s.frequencyHz / 440.0) / ln(2.0)
+                abs(s.centsOffset?.takeIf { it.isFinite() }
+                    ?: ((midi - round(midi)) * 100.0).toFloat()).coerceIn(0f, 50f)
+            }
             val frameScore = when {
                 cents <= 24f -> 1f - (cents / 24f) * 0.08f
                 else -> 0.92f - ((cents - 24f) / 26f) * 0.42f
@@ -110,34 +164,91 @@ object PitchScorer {
         return (total / voiced.size * 100f).coerceIn(0f, 100f)
     }
 
+    /** Absolute cents from [hz] to the closest target frequency. */
+    fun centsToNearest(hz: Float, targetsHz: FloatArray): Float {
+        if (!hz.isFinite() || hz <= 0f || targetsHz.isEmpty()) return 50f
+        var best = Float.MAX_VALUE
+        for (target in targetsHz) {
+            if (!target.isFinite() || target <= 0f) continue
+            val cents = abs(1200.0 * ln(hz.toDouble() / target) / ln(2.0)).toFloat()
+            if (cents < best) best = cents
+        }
+        return if (best.isFinite()) best else 50f
+    }
+
+    /**
+     * Scale pitches spanning singer range (~C2–C6). Null when no key is given.
+     */
+    fun scaleTargetHz(keyName: String?, scaleMode: ScaleMode? = null): FloatArray? {
+        if (keyName.isNullOrBlank()) return null
+        val degrees = MusicalKeys.scaleForKey(keyName, scaleMode)
+        if (degrees.isEmpty()) return null
+        // Drop the octave Sa' duplicate in the base list; we expand octaves below.
+        val base = degrees.dropLast(1).ifEmpty { degrees }
+        val out = ArrayList<Float>(base.size * 5)
+        for (octave in -2..2) {
+            val factor = 2.0.pow(octave).toFloat()
+            for (note in base) {
+                val hz = note.hz * factor
+                if (hz in 65f..1100f) out += hz
+            }
+        }
+        return out.toFloatArray().takeIf { it.isNotEmpty() }
+    }
+
     fun stabilityFromSamples(samples: List<PitchSample>): Float {
-        val voiced = samples.map { it.frequencyHz }.filter { it > 70f }
-        return (stabilityScore(voiced) / 40f * 100f).coerceIn(0f, 100f)
+        // Keep unvoiced frames so a breath cannot join two unrelated held notes.
+        val frames = ordered(samples)
+        if (frames.count(::isVoiced) < 8) return 0f
+        val jitter = frames.zipWithNext().mapNotNull { (previous, current) ->
+            if (!isVoiced(previous) || !isVoiced(current) ||
+                current.timestampMs - previous.timestampMs > 300L
+            ) return@mapNotNull null
+            val cents = abs(1200.0 * ln(current.frequencyHz.toDouble() / previous.frequencyHz) / ln(2.0)).toFloat()
+            cents.takeIf { it <= 150f }
+        }
+        if (jitter.isEmpty()) return 0f
+        return (steadiness(jitter.average().toFloat()) / 40f * 100f).coerceIn(0f, 100f)
     }
 
     fun timingFromSamples(
         samples: List<PitchSample>,
         lyrics: List<LyricLine>,
         punchStartMs: Long,
+        hopMs: Int = 30,
     ): Float {
-        val timed = lyrics.filter { it.startMs != null }
+        val frames = ordered(samples)
+        if (frames.isEmpty()) return 0f
+        return timingInWindow(frames, lyrics, punchStartMs, frames.first().timestampMs, endOf(frames, hopMs))
+    }
+
+    private fun timingInWindow(
+        frames: List<PitchSample>,
+        lyrics: List<LyricLine>,
+        punchStartMs: Long,
+        startMs: Long,
+        endMs: Long,
+    ): Float {
+        if (frames.isEmpty()) return 0f
+        val offset = punchStartMs.coerceAtLeast(0L)
+        val timed = lyrics.mapNotNull { it.startMs?.takeIf { start -> start >= 0L } }.distinct()
         if (timed.isEmpty()) {
-            if (samples.isEmpty()) return 40f
-            val voiced = samples.count { it.frequencyHz > 70f }
-            return (voiced.toFloat() / samples.size * 100f).coerceIn(0f, 100f)
+            return frames.count(::isVoiced).toFloat() / frames.size * 100f
         }
         var hits = 0
         var attempts = 0
-        timed.forEach { line ->
-            val start = ((line.startMs ?: 0L) - punchStartMs).coerceAtLeast(0L)
+        timed.forEach { absoluteStart ->
+            val start = absoluteStart - offset
+            // A punch or section must not be penalized for lyrics it never observed.
+            if (start !in startMs until endMs) return@forEach
             attempts += 1
-            val hit = samples.any { sample ->
+            val hit = frames.any { sample ->
                 val dt = abs(sample.timestampMs - start)
-                dt <= 300L && sample.frequencyHz > 70f
+                dt <= 300L && isVoiced(sample)
             }
             if (hit) hits += 1
         }
-        if (attempts == 0) return 40f
+        if (attempts == 0) return 0f
         return (hits.toFloat() / attempts * 100f).coerceIn(0f, 100f)
     }
 
@@ -146,75 +257,80 @@ object PitchScorer {
         lyrics: List<LyricLine> = emptyList(),
         punchStartMs: Long = 0L,
         hopMs: Int = 30,
+        keyName: String? = null,
+        scaleMode: ScaleMode? = null,
     ): List<SectionScore> {
-        if (samples.isEmpty()) return emptyList()
+        val frames = ordered(samples)
+        if (frames.isEmpty()) return emptyList()
         val windowMs = 20_000L
         val out = ArrayList<SectionScore>()
-        var startMs = 0L
-        val endAll = samples.last().timestampMs.coerceAtLeast(windowMs)
-        var part = 1
-        while (startMs < endAll) {
-            val endMs = (startMs + windowMs).coerceAtMost(endAll + hopMs)
-            val slice = samples.filter { it.timestampMs in startMs until endMs }
-            val lyric = lyrics.firstOrNull { line ->
-                val ls = (line.startMs ?: 0L) - punchStartMs
+        val endAll = endOf(frames, hopMs)
+        for ((part, slice) in frames.groupBy { it.timestampMs / windowMs }) {
+            val bucketStart = part * windowMs
+            val startMs = maxOf(bucketStart, frames.first().timestampMs)
+            val endMs = bucketStart + minOf(windowMs, endAll - bucketStart)
+            val lyric = lyrics.sortedBy { it.startMs }.firstOrNull { line ->
+                val ls = (line.startMs ?: return@firstOrNull false) - punchStartMs.coerceAtLeast(0L)
                 ls in startMs until endMs
             }
-            val name = lyric?.text?.take(28)?.ifBlank { null } ?: "Part $part"
+            val name = lyric?.text?.take(28)?.ifBlank { null } ?: "Part ${part + 1}"
             out += SectionScore(
                 name = name,
                 startMs = startMs,
                 endMs = endMs,
-                pitch = pitchAccuracy(slice),
-                timing = timingFromSamples(slice, lyrics, punchStartMs),
+                pitch = pitchFit(slice, keyName, scaleMode),
+                timing = timingInWindow(slice, lyrics, punchStartMs, startMs, endMs),
             )
-            startMs = endMs
-            part += 1
         }
         return out
     }
 
     /**
      * Per-lyric-line scores for takes with timed lyrics (LRC). Each timed line is
-     * scored over its own window (padded ±150 ms). Untimed lines are skipped.
-     * Windows are relative to the take start; add punchStartMs for timeline time.
+     * scored over a half-open window, without borrowing voice from adjacent lines.
+     * Untimed/invalid and wholly unobserved lines are skipped. Windows are ordered
+     * chronologically and clipped to observed audio, relative to the take start.
      */
     fun lineScores(
         samples: List<PitchSample>,
         lyrics: List<LyricLine>,
         punchStartMs: Long = 0L,
         hopMs: Int = 30,
+        keyName: String? = null,
+        scaleMode: ScaleMode? = null,
     ): List<LineScore> {
-        if (samples.isEmpty()) return emptyList()
-        val timed = lyrics.withIndex().filter { it.value.startMs != null }
+        val frames = ordered(samples)
+        if (frames.isEmpty()) return emptyList()
+        val observedEnd = endOf(frames, hopMs)
+        val offset = punchStartMs.coerceAtLeast(0L)
+        val timed = lyrics.withIndex().filter { (it.value.startMs ?: -1L) >= 0L }
+            .sortedBy { it.value.startMs }
         if (timed.isEmpty()) return emptyList()
-        val padMs = 150L
         val out = ArrayList<LineScore>(timed.size)
         for (pos in timed.indices) {
             val index = timed[pos].index
             val line = timed[pos].value
             val lineStartAbs = line.startMs ?: 0L
-            val nextStart = timed.getOrNull(pos + 1)?.value?.startMs
-            val rawEnd = line.endMs ?: nextStart ?: (lineStartAbs + 4_000L)
-            val start = (lineStartAbs - punchStartMs - padMs).coerceAtLeast(0L)
-            val end = ((rawEnd - punchStartMs) + padMs).coerceAtLeast(start + hopMs)
-            val slice = samples.filter { it.timestampMs in start until end }
-            val pitch = pitchAccuracy(slice)
-            val voicedRatio = if (slice.isEmpty()) {
-                0f
-            } else {
-                slice.count { it.frequencyHz > 70f && it.confidence > 0.55f }.toFloat() / slice.size
-            }
-            val overall = if (slice.isEmpty()) {
-                0f
-            } else {
-                (pitch * 0.85f + voicedRatio * 100f * 0.15f).coerceIn(0f, 100f)
-            }
+            val nextStart = timed.asSequence().drop(pos + 1).mapNotNull { it.value.startMs }
+                .firstOrNull { it > lineStartAbs }
+            val rawEnd = minOf(
+                line.endMs?.takeIf { it > lineStartAbs }
+                    ?: nextStart ?: (lineStartAbs.coerceAtMost(Long.MAX_VALUE - 4_000L) + 4_000L),
+                nextStart ?: Long.MAX_VALUE,
+            )
+            val start = (lineStartAbs - offset).coerceAtLeast(frames.first().timestampMs)
+            val end = (rawEnd - offset).coerceAtMost(observedEnd)
+            if (end <= start) continue
+            val slice = frames.filter { it.timestampMs in start until end }
+            if (slice.isEmpty()) continue
+            val pitch = pitchFit(slice, keyName, scaleMode)
+            val voicedRatio = slice.count(::isVoiced).toFloat() / slice.size
+            val overall = ((pitch * 0.85f + 15f) * voicedRatio).coerceIn(0f, 100f)
             out += LineScore(
                 lineIndex = index,
                 text = line.text,
-                startMs = lineStartAbs - punchStartMs,
-                endMs = rawEnd - punchStartMs,
+                startMs = start,
+                endMs = end,
                 pitch = pitch,
                 voicedRatio = voicedRatio,
                 overall = overall,
@@ -229,23 +345,34 @@ object PitchScorer {
         lyrics: List<LyricLine> = emptyList(),
         punchStartMs: Long = 0L,
         hopMs: Int = 30,
+        keyName: String? = null,
+        scaleMode: ScaleMode? = null,
     ): DetailedScore {
-        val pitch = pitchAccuracy(samples)
-        val stability = stabilityFromSamples(samples)
-        val timing = timingFromSamples(samples, lyrics, punchStartMs)
+        val frames = ordered(samples)
+        val scaleAware = !keyName.isNullOrBlank()
+        val pitch = pitchFit(frames, keyName, scaleMode)
+        val stability = stabilityFromSamples(frames)
+        val timing = timingFromSamples(frames, lyrics, punchStartMs, hopMs)
+        val voicedFrames = frames.count(::isVoiced)
+        val coverage = if (frames.isEmpty()) 0f else voicedFrames.toFloat() / frames.size
         return DetailedScore(
-            overall = (pitch * 0.4f + stability * 0.3f + timing * 0.3f).coerceIn(0f, 100f),
+            overall = ((pitch * 0.4f + stability * 0.3f) * coverage + timing * 0.3f).coerceIn(0f, 100f),
             pitchAccuracy = pitch,
             timing = timing,
             stability = stability,
-            sections = sectionScores(samples, lyrics, punchStartMs, hopMs),
-            lines = lineScores(samples, lyrics, punchStartMs, hopMs),
+            sections = sectionScores(frames, lyrics, punchStartMs, hopMs, keyName, scaleMode),
+            lines = lineScores(frames, lyrics, punchStartMs, hopMs, keyName, scaleMode),
+            observedFrames = frames.size,
+            voicedFrames = voicedFrames,
+            timingUsesLyrics = lyrics.any { (it.startMs ?: -1L) >= 0L },
+            scaleAware = scaleAware,
+            keyName = keyName?.takeIf { it.isNotBlank() },
         )
     }
 
     fun stabilityScore(pitches: List<Float>): Float {
-        val voiced = pitches.filter { it > 50f }
-        if (voiced.size < 8) return 24f
+        val voiced = pitches.filter { it.isFinite() && it > 70f }
+        if (voiced.size < 8) return 0f
         var sustainedJitterCents = 0f
         var sustainedPairs = 0
         for (i in 1 until voiced.size) {
@@ -257,10 +384,13 @@ object PitchScorer {
                 sustainedPairs += 1
             }
         }
-        if (sustainedPairs == 0) return 28f
+        if (sustainedPairs == 0) return 0f
         val avgJitterCents = sustainedJitterCents / sustainedPairs
-        return (40f - (avgJitterCents - 8f).coerceAtLeast(0f) * 0.45f).coerceIn(14f, 40f)
+        return steadiness(avgJitterCents)
     }
+
+    private fun steadiness(avgJitterCents: Float): Float =
+        (40f - (avgJitterCents - 8f).coerceAtLeast(0f) * 0.45f).coerceIn(14f, 40f)
 
     fun rangeScore(pitches: List<Float>): Float {
         val voiced = pitches.filter { it > 50f }
@@ -281,6 +411,6 @@ object PitchScorer {
         val samples = pitches.mapIndexed { index, hz ->
             PitchSample(timestampMs = index * hopMs.toLong(), frequencyHz = hz, confidence = if (hz > 50f) 0.8f else 0f)
         }
-        return timingFromSamples(samples, lyrics, punchStartMs) * 0.3f
+        return timingFromSamples(samples, lyrics, punchStartMs, hopMs) * 0.3f
     }
 }

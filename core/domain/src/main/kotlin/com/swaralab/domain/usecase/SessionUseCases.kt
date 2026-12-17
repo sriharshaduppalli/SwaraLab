@@ -24,6 +24,8 @@ import com.swaralab.domain.model.withTarget
 import com.swaralab.domain.port.FinishedTake
 import com.swaralab.domain.port.SessionRepository
 import com.swaralab.domain.port.SessionSummary
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class CreateSession(
     private val reducer: SessionReducer,
@@ -260,99 +262,58 @@ class CommitRecordedTake(
     private val reducer: SessionReducer,
     private val sessions: SessionRepository,
 ) {
+    private val lock = Mutex()
+
     suspend operator fun invoke(
         sessionId: String,
         trackId: String?,
         take: FinishedTake,
         timelineStartMs: Long = 0L,
         punchEndMs: Long = 0L,
-    ): SessionEdit {
-        val document = sessions.load(sessionId) ?: return SessionEdit.Rejected(RejectReason.UNKNOWN_SESSION)
+    ): SessionEdit = lock.withLock {
+        val document = sessions.load(sessionId) ?: return@withLock SessionEdit.Rejected(RejectReason.UNKNOWN_SESSION)
         val voiceTracks = document.tracks.filter { it.role != TrackRole.BACKING }
         val targetTrack = voiceTracks.firstOrNull { it.id == trackId }
             ?: voiceTracks.firstOrNull()
-            ?: return SessionEdit.Rejected(RejectReason.UNKNOWN_TRACK)
+            ?: return@withLock SessionEdit.Rejected(RejectReason.UNKNOWN_TRACK)
+        // A finished recording owns a unique WAV path. Recognize it even after it was
+        // split/parked, so retrying catalog/conversion work cannot splice the take again.
+        if (targetTrack.clips.any { it.sourceRelativePath == take.relativePath }) {
+            return@withLock SessionEdit.Applied(document)
+        }
         val takeNumber = targetTrack.clips.size + 1
         val punchMs = timelineStartMs.coerceAtLeast(0L)
-        val windowEnd = punchEndMs.takeIf { it > punchMs } ?: 0L
-        val punchLabel = if (punchMs > 0L) " · punch" else ""
-        var working = document
-        val previous = targetTrack.clips.lastOrNull { it.preferred && it.active }
-            ?: targetTrack.clips.lastOrNull { it.active }
-        var tail: Triple<String, Long, Long>? = null
-        var tailSourceDuration = 0L
-        if (punchMs > 0L && previous != null) {
-            val keepMs = (punchMs - previous.timelineStartMs).coerceAtLeast(0L)
-            val originalEnd = previous.timelineStartMs + previous.durationMs
-            if (windowEnd > punchMs && originalEnd > windowEnd) {
-                tailSourceDuration = previous.usableSourceDurationMs
-                tail = Triple(
-                    previous.sourceRelativePath,
-                    previous.sourceInMs + (windowEnd - previous.timelineStartMs).coerceAtLeast(0L),
-                    originalEnd - windowEnd,
-                )
-            }
-            val parked = applyAndSave(
-                reducer,
-                sessions,
-                working,
-                SessionCommand.UpdateClip(clipId = previous.id, active = false, preferred = false),
-            )
-            if (parked is SessionEdit.Applied) {
-                working = parked.document
-            }
-            if (keepMs >= 250L) {
-                val head = applyAndSave(
-                    reducer,
-                    sessions,
-                    working,
-                    SessionCommand.CommitTake(
-                        trackId = targetTrack.id,
-                        relativePath = previous.sourceRelativePath,
-                        durationMs = keepMs.coerceAtMost(previous.durationMs),
-                        timelineStartMs = previous.timelineStartMs,
-                        label = "${targetTrack.name} · kept head",
-                        keepPreviousPreferred = true,
-                        sourceInMs = previous.sourceInMs,
-                        sourceDurationMs = previous.usableSourceDurationMs,
-                    ),
-                )
-                if (head is SessionEdit.Applied) {
-                    working = head.document
-                }
-            }
+        if (take.durationMs <= 0L) return@withLock SessionEdit.Rejected(RejectReason.EMPTY_CLIP)
+        if (take.durationMs > Long.MAX_VALUE - punchMs || punchEndMs < 0L ||
+            (punchEndMs > 0L && punchEndMs <= punchMs)
+        ) {
+            return@withLock SessionEdit.Rejected(RejectReason.INVALID_RANGE)
         }
-        val punched = applyAndSave(
+        val bounded = punchEndMs > punchMs
+        val duration = if (bounded) minOf(take.durationMs, punchEndMs - punchMs) else take.durationMs
+        val replacing = bounded || punchMs > 0L
+        val punchLabel = if (replacing) " · punch" else ""
+        // A stopped-short bounded take replaces only captured audio. An open-ended
+        // punch retains the established "keep the head, record from here" behavior.
+        val replacementEnd = when {
+            bounded -> punchMs + duration
+            punchMs > 0L -> Long.MAX_VALUE
+            else -> null
+        }
+        applyAndSave(
             reducer,
             sessions,
-            working,
+            document,
             SessionCommand.CommitTake(
                 trackId = targetTrack.id,
                 relativePath = take.relativePath,
-                durationMs = take.durationMs.coerceAtLeast(1L),
+                durationMs = duration,
                 timelineStartMs = punchMs,
                 label = "${targetTrack.name} · Take $takeNumber$punchLabel",
-                keepPreviousPreferred = punchMs > 0L,
+                keepPreviousPreferred = replacing,
                 videoRelativePath = take.videoRelativePath,
-            ),
-        )
-        if (punched !is SessionEdit.Applied) return punched
-        working = punched.document
-        val leftover = tail ?: return punched
-        if (leftover.third < 250L) return punched
-        return applyAndSave(
-            reducer,
-            sessions,
-            working,
-            SessionCommand.CommitTake(
-                trackId = targetTrack.id,
-                relativePath = leftover.first,
-                durationMs = leftover.third,
-                timelineStartMs = windowEnd,
-                label = "${targetTrack.name} · kept tail",
-                keepPreviousPreferred = true,
-                sourceInMs = leftover.second,
-                sourceDurationMs = tailSourceDuration,
+                sourceDurationMs = take.durationMs,
+                replaceUntilMs = replacementEnd,
             ),
         )
     }
