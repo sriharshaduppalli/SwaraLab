@@ -36,7 +36,7 @@ import kotlin.math.sqrt
 class MixSaveOptionsSampleTest {
     @Test
     fun mixSaveControlsWorkOnSampleRawSong() = runBlocking {
-        val raw = File("C:/Users/sriha/Desktop/Applications/Music_app/SwaraLab/build/mix-compare/raw_48k.wav")
+        val raw = File(com.swaralab.domain.audio.MixTestSignals.mixCompareDir(), "raw_48k.wav")
         val root = Files.createTempDirectory("swaralab-mix-save").toFile()
         val fixture = if (raw.isFile) raw else File(root, "tone.wav").also { writeToneSong(it) }
         val (rawL, rawR, rate) = readStereoWav(fixture)

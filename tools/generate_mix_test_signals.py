@@ -12,31 +12,12 @@ testdata/mix-fixtures/batch/ (8 clean/noisy recipes for Mix & Save).
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import random
 import struct
 import wave
 from pathlib import Path
-
-SAMPLE_RATE = 48_000
-DURATION = 5.0
-FREQUENCY = 440.0
-VOLUME = 0.5
-NOISE_LEVEL = 0.2
-SEED = 440
-BATCH_DURATION = 3.0
-BATCH_GAP = 0.5
-
-RECIPES = [
-    {"id": "01_a4_white", "hz": 440.0, "volume": 0.50, "white": 0.20, "hiss": 0.0, "rumble": 0.0, "hum": 0.0, "knock": False, "second": None},
-    {"id": "02_c4_hiss", "hz": 261.63, "volume": 0.48, "white": 0.08, "hiss": 0.14, "rumble": 0.0, "hum": 0.0, "knock": False, "second": None},
-    {"id": "03_e4_rumble", "hz": 329.63, "volume": 0.50, "white": 0.07, "hiss": 0.0, "rumble": 0.09, "hum": 0.0, "knock": False, "second": None},
-    {"id": "04_a3_hum", "hz": 220.0, "volume": 0.48, "white": 0.10, "hiss": 0.0, "rumble": 0.0, "hum": 0.06, "knock": False, "second": None},
-    {"id": "05_melody_knock", "hz": 392.0, "volume": 0.46, "white": 0.10, "hiss": 0.0, "rumble": 0.0, "hum": 0.0, "knock": True, "second": 523.25},
-    {"id": "06_a5_air", "hz": 880.0, "volume": 0.40, "white": 0.10, "hiss": 0.16, "rumble": 0.0, "hum": 0.0, "knock": False, "second": None},
-    {"id": "07_quiet_lowsnr", "hz": 349.23, "volume": 0.26, "white": 0.14, "hiss": 0.08, "rumble": 0.0, "hum": 0.0, "knock": False, "second": None},
-    {"id": "08_fifth", "hz": 440.0, "volume": 0.42, "white": 0.12, "hiss": 0.0, "rumble": 0.0, "hum": 0.0, "knock": False, "second": 660.0},
-]
 
 
 def repo_root() -> Path:
@@ -45,6 +26,22 @@ def repo_root() -> Path:
         if (parent / "settings.gradle.kts").is_file():
             return parent
     return Path.cwd()
+
+
+# testdata/mix-signals.json holds the recipe values shared with MixTestSignals.kt;
+# MixSignalSpecTest fails the build if the Kotlin copy drifts from it.
+SPEC = json.loads((repo_root() / "testdata" / "mix-signals.json").read_text(encoding="utf-8"))
+
+SAMPLE_RATE = SPEC["sampleRate"]
+DURATION = SPEC["durationSec"]
+FREQUENCY = SPEC["frequencyHz"]
+VOLUME = SPEC["volume"]
+NOISE_LEVEL = SPEC["noiseLevel"]
+SEED = 440
+BATCH_DURATION = SPEC["batchDurationSec"]
+BATCH_GAP = SPEC["batchGapSec"]
+
+RECIPES = [{**recipe, "second": recipe["secondHz"]} for recipe in SPEC["recipes"]]
 
 
 def pack_sample(value: float) -> bytes:

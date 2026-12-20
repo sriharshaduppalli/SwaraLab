@@ -19,7 +19,7 @@ class MixPresetDifferentiationTest {
         // This is a local mix-analysis tool driven by a large fixture built
         // under build/mix-compare; it is skipped on machines (and CI) where
         // that fixture has not been generated.
-        val raw = File("C:/Users/sriha/Desktop/Applications/Music_app/SwaraLab/build/mix-compare/raw_48k.wav")
+        val raw = File(com.swaralab.domain.audio.MixTestSignals.mixCompareDir(), "raw_48k.wav")
         Assume.assumeTrue("Fixture missing — skipped (generate build/mix-compare/raw_48k.wav locally)", raw.isFile)
         val (leftIn, rightIn, rate) = readStereoWav(raw)
         val mid = FloatArray(min(leftIn.size, rightIn.size)) { i -> (leftIn[i] + rightIn[i]) * 0.5f }

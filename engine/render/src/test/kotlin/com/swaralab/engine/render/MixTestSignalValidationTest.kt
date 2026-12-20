@@ -105,19 +105,12 @@ class MixTestSignalValidationTest {
     }
 
     private fun ensureFixtures(): File {
-        var dir = File(".").canonicalFile
-        while (true) {
-            if (File(dir, "settings.gradle.kts").isFile) {
-                val fixtures = File(dir, "testdata/mix-fixtures")
-                writeIfMissing(File(fixtures, "clean_test_signal.wav"), tone(noise = false, phrase = false))
-                writeIfMissing(File(fixtures, "noisy_test_signal.wav"), tone(noise = true, phrase = false))
-                writeIfMissing(File(fixtures, "clean_test_phrase.wav"), tone(noise = false, phrase = true))
-                writeIfMissing(File(fixtures, "noisy_test_phrase.wav"), tone(noise = true, phrase = true))
-                return fixtures
-            }
-            dir = dir.parentFile ?: break
-        }
-        error("Could not find SwaraLab repo root for testdata/mix-fixtures")
+        val fixtures = com.swaralab.domain.audio.MixTestSignals.fixtureDir()
+        writeIfMissing(File(fixtures, "clean_test_signal.wav"), tone(noise = false, phrase = false))
+        writeIfMissing(File(fixtures, "noisy_test_signal.wav"), tone(noise = true, phrase = false))
+        writeIfMissing(File(fixtures, "clean_test_phrase.wav"), tone(noise = false, phrase = true))
+        writeIfMissing(File(fixtures, "noisy_test_phrase.wav"), tone(noise = true, phrase = true))
+        return fixtures
     }
 
     private fun writeIfMissing(file: File, samples: FloatArray) {

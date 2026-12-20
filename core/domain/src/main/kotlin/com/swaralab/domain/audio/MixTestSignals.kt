@@ -92,14 +92,26 @@ object MixTestSignals {
         return samples to rate
     }
 
-    fun fixtureDir(): File {
+    /** Set on every Gradle test task by the root build script. */
+    const val REPO_ROOT_PROPERTY = "swaralab.repoRoot"
+
+    fun repoRoot(): File {
+        System.getProperty(REPO_ROOT_PROPERTY)?.takeIf { it.isNotBlank() }?.let { return File(it) }
         var dir = File(".").canonicalFile
         while (true) {
-            if (File(dir, "settings.gradle.kts").isFile) return File(dir, "testdata/mix-fixtures")
+            if (File(dir, "settings.gradle.kts").isFile) return dir
             dir = dir.parentFile ?: break
         }
-        return File("testdata/mix-fixtures").canonicalFile
+        return File(".").canonicalFile
     }
+
+    fun fixtureDir(): File = File(repoRoot(), "testdata/mix-fixtures")
+
+    /** Shared recipe values; tools/generate_mix_test_signals.py reads the same file. */
+    fun recipeSpecFile(): File = File(repoRoot(), "testdata/mix-signals.json")
+
+    /** Optional local mix-analysis fixtures (raw_48k.wav); tests skip or synthesise when absent. */
+    fun mixCompareDir(): File = File(repoRoot(), "build/mix-compare")
 
     fun batchDir(): File = File(fixtureDir(), "batch")
 

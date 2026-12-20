@@ -34,7 +34,7 @@ import kotlin.math.sqrt
 class NoisyReferenceMixSaveTest {
     @Test
     fun noisyReferenceTakeIsCleanOnEveryMixSaveChip() = runBlocking {
-        val compare = File("C:/Users/sriha/Desktop/Applications/Music_app/SwaraLab/build/mix-compare")
+        val compare = com.swaralab.domain.audio.MixTestSignals.mixCompareDir()
         compare.mkdirs()
         val raw = File(compare, "raw_48k.wav")
         val root = Files.createTempDirectory("swaralab-noisy-mix").toFile()

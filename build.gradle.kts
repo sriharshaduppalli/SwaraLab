@@ -64,6 +64,8 @@ subprojects {
     }
     tasks.withType<Test>().configureEach {
         if (project.plugins.hasPlugin("org.jetbrains.kotlin.jvm")) useJUnit()
+        // Tests resolve repo files (testdata/, build/mix-compare) from here, never absolute paths.
+        systemProperty("swaralab.repoRoot", rootDir.absolutePath)
         testLogging {
             events("failed")
             exceptionFormat = TestExceptionFormat.FULL
