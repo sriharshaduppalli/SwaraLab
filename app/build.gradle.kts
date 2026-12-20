@@ -11,6 +11,18 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(keystorePropertiesFile.inputStream())
 }
 
+// Environment variables win so CI can sign from secrets; keystore.properties
+// (gitignored) is the local fallback.
+fun signingValue(env: String, key: String): String? =
+    System.getenv(env)?.takeIf { it.isNotBlank() } ?: keystoreProperties.getProperty(key)
+
+val signingStoreFile = signingValue("SWARALAB_KEYSTORE_FILE", "storeFile")
+val signingStorePassword = signingValue("SWARALAB_KEYSTORE_PASSWORD", "storePassword")
+val signingKeyAlias = signingValue("SWARALAB_KEY_ALIAS", "keyAlias")
+val signingKeyPassword = signingValue("SWARALAB_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = listOf(signingStoreFile, signingStorePassword, signingKeyAlias, signingKeyPassword)
+    .all { !it.isNullOrBlank() }
+
 val versionPropertiesFile = rootProject.file("version.properties")
 val versionProperties = Properties()
 if (versionPropertiesFile.exists()) {
@@ -20,11 +32,16 @@ if (versionPropertiesFile.exists()) {
 val isBundleReleaseRequested = gradle.startParameter.taskNames.any { taskName ->
     taskName.contains("bundleRelease", ignoreCase = true)
 }
+val isCi = System.getenv("CI").equals("true", ignoreCase = true)
 
-val currentCode = versionProperties.getProperty("versionCode", "1").toInt()
-val currentName = versionProperties.getProperty("versionName", "0.1.0")
+val currentCode = versionProperties.getProperty("versionCode")?.toInt()
+    ?: error("version.properties is missing versionCode")
+val currentName = versionProperties.getProperty("versionName")
+    ?: error("version.properties is missing versionName")
 
-val (appVersionCode, appVersionName) = if (isBundleReleaseRequested) {
+// Local release builds bump the committed version.properties; CI builds the
+// committed version as-is so tags and bundles always agree.
+val (appVersionCode, appVersionName) = if (isBundleReleaseRequested && !isCi) {
     val nextCode = currentCode + 1
     val segments = currentName.split(".").toMutableList()
     val lastIndex = segments.lastIndex
@@ -40,8 +57,10 @@ val (appVersionCode, appVersionName) = if (isBundleReleaseRequested) {
     currentCode to currentName
 }
 
+val releaseArtifactName = "SwaraLab-$appVersionName-$appVersionCode"
+
 base {
-    archivesName.set("SwaraLab-$appVersionName-$appVersionCode")
+    archivesName.set(releaseArtifactName)
 }
 
 tasks.matching { it.name == "bundleRelease" }.configureEach {
@@ -53,7 +72,7 @@ tasks.matching { it.name == "bundleRelease" }.configureEach {
             .maxByOrNull { it.lastModified() }
         if (builtAab != null) {
             val releasesDir = rootProject.file("releases").apply { mkdirs() }
-            val archived = releasesDir.resolve("SwaraLab-$appVersionName-$appVersionCode.aab")
+            val archived = releasesDir.resolve("$releaseArtifactName.aab")
             builtAab.copyTo(archived, overwrite = true)
             println("Archived release bundle: ${archived.absolutePath}")
         }
@@ -68,12 +87,12 @@ android {
         versionName = appVersionName
     }
     signingConfigs {
-        if (keystorePropertiesFile.exists()) {
+        if (hasReleaseSigning) {
             create("release") {
-                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
-                storePassword = keystoreProperties.getProperty("storePassword")
-                keyAlias = keystoreProperties.getProperty("keyAlias")
-                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = rootProject.file(signingStoreFile!!)
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
             }
         }
     }
@@ -81,7 +100,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            if (keystorePropertiesFile.exists()) {
+            if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
             proguardFiles(

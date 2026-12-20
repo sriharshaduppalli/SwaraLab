@@ -10,6 +10,8 @@ jobs:
     name: Build release bundle
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      KEYSTORE_BASE64: ${{ secrets.SWARALAB_KEYSTORE_BASE64 }}
     steps:
       - uses: actions/checkout@v7
 
@@ -19,13 +21,32 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version-file: .java-version
           cache: gradle
 
-      # The signing keystore never leaves the maintainer's machine
-      # (keystore.properties is gitignored), so CI produces an unsigned
-      # bundle. Play-ready signed AABs are built locally.
+      # version.properties is the single source of the release version.
+      # The tag must name the same version so bundles and tags never drift.
+      - name: Check tag matches version.properties
+        run: |
+          expected="v$(sed -n 's/^versionName=//p' version.properties | tr -d '\r')"
+          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version.properties ($expected)"
+            exit 1
+          fi
+
+      # Signing is optional: add the SWARALAB_* repository secrets to get a
+      # Play-ready signed bundle; without them CI builds an unsigned bundle.
+      - name: Restore upload keystore
+        if: env.KEYSTORE_BASE64 != ''
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          echo "SWARALAB_KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+
       - name: Build release bundle
+        env:
+          SWARALAB_KEYSTORE_PASSWORD: ${{ secrets.SWARALAB_KEYSTORE_PASSWORD }}
+          SWARALAB_KEY_ALIAS: ${{ secrets.SWARALAB_KEY_ALIAS }}
+          SWARALAB_KEY_PASSWORD: ${{ secrets.SWARALAB_KEY_PASSWORD }}
         run: ./gradlew :app:bundleRelease --console=plain
 
       - name: Unit tests
