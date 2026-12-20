@@ -10,8 +10,8 @@ object AudioSpec {
     /** Trending previews are rendered at CD rate, mono, for every device's decoder. */
     const val PREVIEW_SAMPLE_RATE_HZ = 44_100
 
-    /** Longest song decoded into memory for beds, mixes and analysis. */
-    const val MAX_DECODE_SECONDS = 360
+    /** Longest song decoded into memory for beds, mixes and analysis (15 minutes covers full Carnatic kritis). */
+    const val MAX_DECODE_SECONDS = 900
 
     const val BYTES_PER_PCM16_SAMPLE = 2
 

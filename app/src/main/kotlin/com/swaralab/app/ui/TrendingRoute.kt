@@ -84,6 +84,7 @@ fun TrendingRoute(
     onOpen: (String) -> Unit,
     favoriteIds: () -> Set<String> = { emptySet() },
     onToggleFavorite: (String) -> Unit = {},
+    isActive: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -111,6 +112,10 @@ fun TrendingRoute(
             },
             onError = { note = it },
         )
+    }
+
+    LaunchedEffect(isActive) {
+        if (!isActive) preview.stop()
     }
 
     DisposableEffect(preview, lifecycleOwner) {

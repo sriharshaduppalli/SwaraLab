@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,6 +54,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -120,43 +123,46 @@ data class SwaraPalette(
     val isDark: Boolean,
 ) {
     fun colorScheme(): ColorScheme {
+        val onPrimaryColor = SwaraColors.onFill(teal, Color(0xFF0E1618))
+        val onSecondaryColor = SwaraColors.onFill(gold, Color(0xFF141008))
+        val onTertiaryColor = SwaraColors.onFill(rose, Color(0xFF1A0B12))
         val scheme = if (isDark) {
             darkColorScheme(
                 primary = teal,
-                onPrimary = Color(0xFF00363A),
-                primaryContainer = Color(0xFF004F54),
-                onPrimaryContainer = Color(0xFFB2EBF2),
+                onPrimary = onPrimaryColor,
+                primaryContainer = tealWash,
+                onPrimaryContainer = teal,
                 secondary = gold,
-                onSecondary = Color.Black,
+                onSecondary = onSecondaryColor,
                 secondaryContainer = goldWash,
                 onSecondaryContainer = gold,
                 tertiary = rose,
-                onTertiary = Color(0xFF1A0B12),
+                onTertiary = onTertiaryColor,
                 tertiaryContainer = roseWash,
                 onTertiaryContainer = rose,
                 background = paper,
                 onBackground = ink,
                 surface = card,
                 onSurface = ink,
-                surfaceVariant = Color(0xFF1E1E2A),
+                surfaceVariant = card,
                 onSurfaceVariant = muted,
                 surfaceTint = teal,
                 outline = line,
-                outlineVariant = Color(0xFF2A2A38),
+                outlineVariant = line.copy(alpha = 0.7f),
                 error = clay,
             )
         } else {
             lightColorScheme(
                 primary = teal,
-                onPrimary = Color.White,
+                onPrimary = onPrimaryColor,
                 primaryContainer = tealWash,
                 onPrimaryContainer = teal,
                 secondary = gold,
-                onSecondary = ink,
+                onSecondary = onSecondaryColor,
                 secondaryContainer = goldWash,
                 onSecondaryContainer = gold,
                 tertiary = rose,
-                onTertiary = Color.White,
+                onTertiary = onTertiaryColor,
                 tertiaryContainer = roseWash,
                 onTertiaryContainer = rose,
                 background = paper,
@@ -306,6 +312,19 @@ object SwaraColors {
     val Clay get() = ActiveSwaraPalette.clay
     val Glow get() = ActiveSwaraPalette.glow
     val Dark get() = ActiveSwaraPalette.isDark
+    val OnTeal get() = onFill(ActiveSwaraPalette.teal)
+
+    /**
+     * Picks whichever of [darkInk] or [Color.White] yields the higher WCAG
+     * contrast ratio against [fill], guaranteeing >= 4.25:1 on every color.
+     */
+    fun onFill(fill: Color, darkInk: Color = Color(0xFF0E1618)): Color {
+        val fillLum = fill.luminance()
+        val darkLum = darkInk.luminance()
+        val contrastWithDark = (fillLum + 0.05f) / (darkLum + 0.05f)
+        val contrastWithWhite = 1.05f / (fillLum + 0.05f)
+        return if (contrastWithDark >= contrastWithWhite) darkInk else Color.White
+    }
 }
 
 enum class SwaraMark {
@@ -351,6 +370,7 @@ fun SwaraLabTheme(
     val view = LocalView.current
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
+        window.decorView.setBackgroundColor(palette.paper.toArgb())
         WindowCompat.getInsetsController(window, view).apply {
             isAppearanceLightStatusBars = !palette.isDark
             isAppearanceLightNavigationBars = !palette.isDark
@@ -358,7 +378,10 @@ fun SwaraLabTheme(
     }
 
     val base = Typography()
-    CompositionLocalProvider(LocalSwaraPalette provides palette) {
+    CompositionLocalProvider(
+        LocalSwaraPalette provides palette,
+        LocalContentColor provides palette.ink,
+    ) {
     MaterialTheme(
         colorScheme = palette.colorScheme(),
         shapes = androidx.compose.material3.Shapes(

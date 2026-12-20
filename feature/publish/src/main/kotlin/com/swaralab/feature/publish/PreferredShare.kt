@@ -1,11 +1,13 @@
 package com.swaralab.feature.publish
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import com.swaralab.domain.config.ShareTargets
+import com.swaralab.ui.MediaPermissions
 
 /**
  * Open-source Android share: system ACTION_SEND, no Instagram / YouTube / WhatsApp SDK.
@@ -41,26 +43,38 @@ object PreferredShare {
         packageName: String? = null,
         text: String? = null,
     ) {
+        val needsNewTask = MediaPermissions.findActivity(context) == null
         val send = sendIntent(uri, mime, title, text)
         if (!packageName.isNullOrBlank()) {
-            context.grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            context.startActivity(Intent(send).setPackage(packageName))
-            return
+            runCatching {
+                context.grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val targeted = Intent(send).setPackage(packageName).apply {
+                if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(targeted) }.isSuccess) return
         }
         val preferred = installed(context, mime).map { target ->
-            context.grantUriPermission(target.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching {
+                context.grantUriPermission(target.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             Intent(send).setPackage(target.packageName)
         }
-        val chooser = Intent.createChooser(send, "Share $title")
-        if (preferred.isNotEmpty()) {
-            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, preferred.toTypedArray())
+        val chooser = Intent.createChooser(send, "Share $title").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (preferred.isNotEmpty()) {
+                putExtra(Intent.EXTRA_INITIAL_INTENTS, preferred.toTypedArray())
+            }
         }
         context.startActivity(chooser)
     }
 
-    private fun sendIntent(uri: Uri, mime: String, title: String, text: String? = null): Intent {
+    internal fun sendIntent(uri: Uri, mime: String, title: String, text: String? = null): Intent {
+        val resolvedMime = mime.ifBlank { "*/*" }
         return Intent(Intent.ACTION_SEND).apply {
-            type = mime.ifBlank { "*/*" }
+            type = resolvedMime
+            clipData = ClipData.newRawUri(title.ifBlank { "SwaraLab" }, uri)
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_TITLE, title)
             if (!text.isNullOrBlank()) putExtra(Intent.EXTRA_TEXT, text)

@@ -70,6 +70,8 @@ import com.swaralab.domain.usecase.UpdateVocalSyncOffset
 import com.swaralab.ui.BoothCanvas
 import com.swaralab.ui.ChoiceCard
 import com.swaralab.ui.LocalAppCopy
+import com.swaralab.ui.LocalTakeShare
+import com.swaralab.ui.MediaPermissions
 import com.swaralab.ui.PageHero
 import com.swaralab.ui.SwaraColors
 import kotlinx.coroutines.Dispatchers
@@ -142,6 +144,8 @@ class PublishViewModel(
     val ui: StateFlow<PublishUi?> = uiState.asStateFlow()
     private var exportedRelativePath: String? = null
     private var exportedMime: String = "audio/wav"
+    private var cachedMediaStorePath: String? = null
+    private var cachedMediaStoreUri: android.net.Uri? = null
     private var status: String? = null
     private var sliderSaveJob: Job? = null
     private var previewJob: Job? = null
@@ -487,6 +491,8 @@ class PublishViewModel(
                 }) {
                     is ExportResult.Written -> {
                         writtenOk = true
+                        cachedMediaStorePath = null
+                        cachedMediaStoreUri = null
                         exportedRelativePath = result.relativePath
                         exportedMime = PublishExportPolicy.mimeFor(result.relativePath)
                         status = when (kind) {
@@ -538,6 +544,8 @@ class PublishViewModel(
                     status = "Could not pack the duet invite."
                     return@launch
                 }
+                cachedMediaStorePath = null
+                cachedMediaStoreUri = null
                 exportedRelativePath = SessionLayout.inviteFile(zipName)
                 exportedMime = "application/zip"
                 status = "Invite pack ready. Share the .swaralab file — your friend opens it from You → Duets."
@@ -624,59 +632,62 @@ class PublishViewModel(
                 val fileName = source.name
                 val isVideo = mime.startsWith("video/")
                 val isZip = mime.contains("zip")
-                val uri = withContext(Dispatchers.IO) {
-                    runCatching {
+                // Android 10+ scoped MediaStore lets us save one public copy without
+                // storage permission; Android 8-9 lack scoped MediaStore and share
+                // directly through FileProvider so Share never fails or duplicates files.
+                val mediaStoreUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    withContext(Dispatchers.IO) {
                         val resolver = context.contentResolver
-                        val relativeDir = when {
-                            isVideo -> Environment.DIRECTORY_MOVIES + "/" + AppStorage.PUBLIC_FOLDER
-                            isZip -> Environment.DIRECTORY_DOWNLOADS + "/" + AppStorage.PUBLIC_FOLDER
-                            else -> Environment.DIRECTORY_MUSIC + "/" + AppStorage.PUBLIC_FOLDER
+                        val existing = cachedMediaStoreUri?.takeIf {
+                            cachedMediaStorePath == path &&
+                                runCatching { resolver.getType(it) }.getOrNull() != null
                         }
-                        val values = ContentValues().apply {
-                            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                            put(MediaStore.MediaColumns.TITLE, current.title)
-                            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
-                                put(MediaStore.MediaColumns.IS_PENDING, 1)
-                            }
-                        }
-                        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            when {
-                                isVideo ->
-                                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                                isZip ->
-                                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
-                                else ->
-                                    MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                            }
+                        if (existing != null) {
+                            existing
                         } else {
-                            when {
-                                isVideo -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                                isZip -> MediaStore.Files.getContentUri("external")
-                                else -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-                            }
-                        }
-                        val inserted = resolver.insert(collection, values) ?: return@runCatching null
-                        try {
-                            val output = resolver.openOutputStream(inserted)
-                                ?: error("Could not open share destination")
-                            output.use { out ->
-                                source.inputStream().use { input -> input.copyTo(out) }
-                            }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                val ready = ContentValues().apply {
-                                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                            runCatching {
+                                val relativeDir = when {
+                                    isVideo -> Environment.DIRECTORY_MOVIES + "/" + AppStorage.PUBLIC_FOLDER
+                                    isZip -> Environment.DIRECTORY_DOWNLOADS + "/" + AppStorage.PUBLIC_FOLDER
+                                    else -> Environment.DIRECTORY_MUSIC + "/" + AppStorage.PUBLIC_FOLDER
                                 }
-                                check(resolver.update(inserted, ready, null, null) > 0)
-                            }
-                            inserted
-                        } catch (failure: Exception) {
-                            runCatching { resolver.delete(inserted, null, null) }
-                            throw failure
+                                val values = ContentValues().apply {
+                                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                                    put(MediaStore.MediaColumns.TITLE, current.title)
+                                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                                }
+                                val collection = when {
+                                    isVideo -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                                    isZip -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                                    else -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                                }
+                                val inserted = resolver.insert(collection, values) ?: return@runCatching null
+                                try {
+                                    val output = resolver.openOutputStream(inserted)
+                                        ?: error("Could not open share destination")
+                                    output.use { out ->
+                                        source.inputStream().use { input -> input.copyTo(out) }
+                                    }
+                                    val ready = ContentValues().apply {
+                                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                                    }
+                                    check(resolver.update(inserted, ready, null, null) > 0)
+                                    cachedMediaStorePath = path
+                                    cachedMediaStoreUri = inserted
+                                    inserted
+                                } catch (failure: Exception) {
+                                    runCatching { resolver.delete(inserted, null, null) }
+                                    throw failure
+                                }
+                            }.getOrNull()
                         }
-                    }.getOrNull()
+                    }
+                } else {
+                    null
                 }
+                val uri = mediaStoreUri ?: LocalTakeShare.fileProviderUri(context, source)
                 if (uri != null) {
                     PreferredShare.open(
                         context = context,
@@ -685,12 +696,14 @@ class PublishViewModel(
                         title = current.title,
                         packageName = packageName,
                     )
+                    val savedToPublic = mediaStoreUri != null
                     val folderName = if (isVideo) "Movies/SwaraLab" else if (isZip) "Downloads/SwaraLab" else "Music/SwaraLab"
-                    status = (if (packageName != null) {
-                        "Saved to $folderName and opened that app."
-                    } else {
-                        "Saved to $folderName. WhatsApp, Instagram, and YouTube sit first if they are on this phone."
-                    }) + (sizeNotice?.let { " $it" } ?: "")
+                    status = when {
+                        savedToPublic && packageName != null -> "Saved to $folderName and opened that app."
+                        savedToPublic -> "Saved to $folderName. WhatsApp, Instagram, and YouTube sit first if they are on this phone."
+                        packageName != null -> "Opened that app to share this take."
+                        else -> "Share sheet opened. Tap Save to keep a separate copy in a folder on this phone."
+                    } + (sizeNotice?.let { " $it" } ?: "")
                 } else {
                     status = "Use Save to phone to pick a folder on this device."
                 }
@@ -869,12 +882,16 @@ fun PublishRoute(
 
     DisposableEffect(viewModel, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) viewModel.stopAudioOnExit()
+            if (event == Lifecycle.Event.ON_STOP && !MediaPermissions.isChangingConfigurations(context)) {
+                viewModel.stopAudioOnExit()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            viewModel.stopAudioOnExit()
+            if (!MediaPermissions.isChangingConfigurations(context)) {
+                viewModel.stopAudioOnExit()
+            }
         }
     }
 

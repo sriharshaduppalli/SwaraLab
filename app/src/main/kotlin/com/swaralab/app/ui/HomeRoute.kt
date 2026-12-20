@@ -406,7 +406,7 @@ fun HomeRoute(
             Text(
                 text = "+  ${copy.importTrack}",
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                color = SwaraColors.Ink,
+                color = SwaraColors.OnTeal,
                 style = MaterialTheme.typography.titleMedium,
             )
         }

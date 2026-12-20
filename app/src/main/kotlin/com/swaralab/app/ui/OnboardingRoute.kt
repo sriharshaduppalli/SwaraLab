@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
@@ -73,7 +74,8 @@ fun OnboardingRoute(
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(32.dp),
+                .safeDrawingPadding()
+                .padding(horizontal = 32.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // The pager owns the whole space between the top and the controls —
@@ -170,7 +172,7 @@ fun OnboardingRoute(
                     text = if (page == pages.lastIndex) copy.onboardStart else copy.onboardNext,
                     modifier = Modifier.padding(vertical = 16.dp),
                     textAlign = TextAlign.Center,
-                    color = SwaraColors.Ink,
+                    color = SwaraColors.OnTeal,
                     style = MaterialTheme.typography.titleMedium,
                 )
             }

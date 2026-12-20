@@ -30,7 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -124,6 +123,11 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
     val showTabs = route == Routes.HOME
     val tabPager = rememberPagerState(pageCount = { 6 })
     val tabScope = rememberCoroutineScope()
+    fun navigateSingleTop(target: String) {
+        nav.navigate(target) {
+            launchSingleTop = true
+        }
+    }
     fun openTab(index: Int) {
         if (route != Routes.HOME) {
             nav.navigate(Routes.HOME) {
@@ -132,7 +136,13 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                 restoreState = true
             }
         }
-        tabScope.launch { tabPager.animateScrollToPage(index) }
+        tabScope.launch {
+            if (kotlin.math.abs(tabPager.currentPage - index) <= 1) {
+                tabPager.animateScrollToPage(index)
+            } else {
+                tabPager.scrollToPage(index)
+            }
+        }
     }
     // System back on any tab returns to Home instead of leaving the app.
     androidx.activity.compose.BackHandler(enabled = route == Routes.HOME && tabPager.currentPage != 0) {
@@ -184,7 +194,8 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
         return@CompositionLocalProvider
     }
     Scaffold(
-        containerColor = Color.Transparent,
+        containerColor = SwaraColors.Paper,
+        contentColor = SwaraColors.Ink,
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
             if (showTabs) {
@@ -312,10 +323,10 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                     when (page) {
                         1 -> ExploreRoute(
                             startSession = graph.startSession,
-                            onOpen = { id, sing -> nav.navigate(Routes.studio(id, sing)) },
-                            onImport = { nav.navigate(Screen.Import.route) },
-                            onVoiceGym = { nav.navigate(Screen.Gym.route) },
-                            onBookClass = { nav.navigate(Screen.Guru.route) },
+                            onOpen = { id, sing -> navigateSingleTop(Routes.studio(id, sing)) },
+                            onImport = { navigateSingleTop(Screen.Import.route) },
+                            onVoiceGym = { navigateSingleTop(Screen.Gym.route) },
+                            onBookClass = { navigateSingleTop(Screen.Guru.route) },
                         )
                         2 -> TrendingRoute(
                             startSession = graph.startSession,
@@ -324,24 +335,25 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             updateLyrics = graph.updateLyrics,
                             render = graph.render,
                             projectsDir = graph.projectsDir,
-                            onOpen = { id -> nav.navigate(Routes.studio(id)) },
+                            onOpen = { id -> navigateSingleTop(Routes.studio(id)) },
                             favoriteIds = { graph.appSettings.trendingFavorites() },
                             onToggleFavorite = { id -> graph.appSettings.toggleTrendingFavorite(id) },
+                            isActive = showTabs && tabPager.settledPage == 2,
                         )
                         3 -> GuruRoute(
                             onBack = {},
                             title = "Mentors",
                             heroBody = "Experienced singers who can hear what no app can. Book a 1-on-1 class, or train free in the Voice Gym first. Payment goes directly to the teacher — SwaraLab takes no commission.",
                             showBack = false,
-                            onOpenVoiceGym = { nav.navigate(Screen.Gym.route) },
+                            onOpenVoiceGym = { navigateSingleTop(Screen.Gym.route) },
                         )
                         4 -> LibraryRoute(
                             listSessions = graph.listSessions,
                             deleteSession = graph.deleteSession,
                             renameSession = graph.renameSession,
-                            onOpen = { id -> nav.navigate(Routes.studio(id)) },
-                            onListen = { id -> nav.navigate(Routes.listen(id)) },
-                            onImport = { nav.navigate(Screen.Import.route) },
+                            onOpen = { id -> navigateSingleTop(Routes.studio(id)) },
+                            onListen = { id -> navigateSingleTop(Routes.listen(id)) },
+                            onImport = { navigateSingleTop(Screen.Import.route) },
                             onOpenNew = { openTab(1) },
                         )
                         5 -> AccountRoute(
@@ -353,9 +365,9 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             deleteSession = graph.deleteSession,
                             invitePack = graph.invitePack,
                             projectsDir = graph.projectsDir,
-                            onOpen = { id -> nav.navigate(Routes.studio(id)) },
-                            onListen = { id -> nav.navigate(Routes.listen(id)) },
-                            onStorage = { nav.navigate(Screen.Storage.route) },
+                            onOpen = { id -> navigateSingleTop(Routes.studio(id)) },
+                            onListen = { id -> navigateSingleTop(Routes.listen(id)) },
+                            onStorage = { navigateSingleTop(Screen.Storage.route) },
                             onReplayOnboarding = { showOnboarding = true },
                             takeCatalog = graph.takeCatalog,
                             boothProfile = graph.appSettings,
@@ -375,10 +387,10 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             startSession = graph.startSession,
                             listSessions = graph.listSessions,
                             appSettings = graph.appSettings,
-                            onOpen = { id -> nav.navigate(Routes.studio(id)) },
-                            onImport = { nav.navigate(Screen.Import.route) },
-                            onListen = { id -> nav.navigate(Routes.listen(id)) },
-                            onVoiceGym = { nav.navigate(Screen.Gym.route) },
+                            onOpen = { id -> navigateSingleTop(Routes.studio(id)) },
+                            onImport = { navigateSingleTop(Screen.Import.route) },
+                            onListen = { id -> navigateSingleTop(Routes.listen(id)) },
+                            onVoiceGym = { navigateSingleTop(Screen.Gym.route) },
                             onTrending = { openTab(2) },
                             onOpenLibrary = { openTab(4) },
                             gymStreak = { graph.gymProgress.load().streakDays },
@@ -403,6 +415,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                     onTrackReady = { sessionId ->
                         nav.navigate(importStudioRoute(sessionId)) {
                             popUpTo(Screen.Import.route) { inclusive = true }
+                            launchSingleTop = true
                         }
                     },
                     onBack = { nav.popBackStack() },
@@ -418,7 +431,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
             ) {
                 VoiceGymRoute(
                     onBack = { nav.popBackStack() },
-                    onBookClass = { nav.navigate(Screen.Guru.route) },
+                    onBookClass = { navigateSingleTop(Screen.Guru.route) },
                     gymProgress = graph.gymProgress,
                 )
             }
@@ -475,7 +488,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                     takeConversion = graph.takeConversion,
                     analytics = graph.analytics,
                     onBack = { nav.popBackStack() },
-                    onPublish = { nav.navigate(Routes.publish(sessionId)) },
+                    onPublish = { navigateSingleTop(Routes.publish(sessionId)) },
                     onCaptureActive = { active ->
                         runCatching {
                             if (active) TakeRecordingService.start(context) else TakeRecordingService.stop(context)
@@ -504,7 +517,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                     playback = graph.playback,
                     analytics = graph.analytics,
                     onBack = { nav.popBackStack() },
-                    onMix = { nav.navigate(Routes.publish(sessionId)) },
+                    onMix = { navigateSingleTop(Routes.publish(sessionId)) },
                 )
             }
             composable(

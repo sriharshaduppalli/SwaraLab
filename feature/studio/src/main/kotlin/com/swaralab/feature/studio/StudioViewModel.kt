@@ -1805,6 +1805,9 @@ class StudioViewModel(
 
     override fun onCleared() {
         sessionAutoSave?.rememberOpened(sessionId, audio.state.value.positionMs)
+        if (!audio.state.value.status.isLive()) {
+            audio.disarm()
+        }
         super.onCleared()
     }
 

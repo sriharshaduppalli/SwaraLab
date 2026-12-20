@@ -178,7 +178,7 @@ private fun StatusPane(
                     actionLabel,
                     modifier = Modifier.padding(vertical = 14.dp),
                     textAlign = TextAlign.Center,
-                    color = SwaraColors.Ink,
+                    color = SwaraColors.OnTeal,
                     style = MaterialTheme.typography.titleMedium,
                 )
             }

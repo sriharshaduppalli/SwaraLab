@@ -59,8 +59,10 @@ object WavPcm {
                     }
                 }
                 if (dataOffset < 0L || bits != 16 || dataSize < 2) return null
-                val bytesPerFrame = 2 * channels
-                val maxFrames = sampleRate * maxSeconds
+                val bytesPerFrame = AudioSpec.BYTES_PER_PCM16_SAMPLE * channels
+                val maxFrames = (sampleRate.toLong() * maxSeconds)
+                    .coerceAtMost((Int.MAX_VALUE / bytesPerFrame - 1024).toLong())
+                    .toInt()
                 val frames = min(dataSize / bytesPerFrame, maxFrames)
                 if (frames <= 0) return null
                 raf.seek(dataOffset)

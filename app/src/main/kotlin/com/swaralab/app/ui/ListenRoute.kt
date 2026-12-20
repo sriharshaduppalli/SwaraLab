@@ -49,8 +49,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -232,8 +235,23 @@ fun ListenRoute(
     val playerDuration by viewModel.playback.duration.collectAsState()
     val copy = LocalAppCopy.current
     val context = LocalContext.current
-    DisposableEffect(viewModel) {
-        onDispose { viewModel.playback.release() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(viewModel, lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP &&
+                !com.swaralab.ui.MediaPermissions.isChangingConfigurations(context) &&
+                viewModel.playback.playbackState.value is PlaybackState.Playing
+            ) {
+                viewModel.playback.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (!com.swaralab.ui.MediaPermissions.isChangingConfigurations(context)) {
+                viewModel.playback.release()
+            }
+        }
     }
     var showNotes by remember { mutableStateOf(false) }
     val state = ui
@@ -506,7 +524,7 @@ private fun RecordingPlayerControls(
             Text(
                 text = if (isPlaying) stopLabel else playLabel,
                 modifier = Modifier.padding(horizontal = 28.dp, vertical = 16.dp),
-                color = SwaraColors.Ink,
+                color = SwaraColors.OnTeal,
                 style = MaterialTheme.typography.titleMedium,
             )
         }

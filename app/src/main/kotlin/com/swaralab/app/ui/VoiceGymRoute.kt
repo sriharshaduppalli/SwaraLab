@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.swaralab.domain.audio.VocalMetrics
 import com.swaralab.domain.audio.VocalSignalAnalyzer
 import com.swaralab.domain.audio.VoiceGate
@@ -295,9 +299,10 @@ fun VoiceGymRoute(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val copy = LocalAppCopy.current
-    var exercise by remember { mutableStateOf(GymExercise.TUNE_SA) }
-    var tonicHz by remember { mutableStateOf(261.626) }
+    var exercise by rememberSaveable { mutableStateOf(GymExercise.TUNE_SA) }
+    var tonicHz by rememberSaveable { mutableStateOf(261.626) }
     var droneOn by remember { mutableStateOf(false) }
     var metronomeOn by remember { mutableStateOf(false) }
     var metronomeStartMs by remember { mutableStateOf(0L) }
@@ -307,10 +312,15 @@ fun VoiceGymRoute(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
+    var micPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
     var lastSample by remember { mutableStateOf<GymSample?>(null) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { granted -> micGranted = granted }
+    ) { granted ->
+        micGranted = granted
+        micPermanentlyDenied = !granted &&
+            !com.swaralab.ui.MediaPermissions.shouldShowRationale(context, Manifest.permission.RECORD_AUDIO)
+    }
 
     val holdTracker = remember(exercise, tonicHz) { VoiceGym.TuningHoldTracker(holdTargetMs = 1_500L) }
     var holdVerdict by remember { mutableStateOf<VoiceGym.TuningVerdict?>(null) }
@@ -438,6 +448,28 @@ fun VoiceGymRoute(
 
     // Read the latest state at disposal, not the values captured at first composition.
     val latestStopAll by rememberUpdatedState { stopAll() }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    val nowGranted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    micGranted = nowGranted
+                    if (nowGranted) micPermanentlyDenied = false
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    if (!com.swaralab.ui.MediaPermissions.isChangingConfigurations(context)) {
+                        latestStopAll()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(saveQueue) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val writer = scope.launch {
@@ -870,11 +902,26 @@ fun VoiceGymRoute(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("The Gym listens live through the mic. Nothing is recorded.", color = SwaraColors.Ink)
+                        Text(
+                            if (micPermanentlyDenied) {
+                                "Microphone access is turned off for SwaraLab. Enable it in App Settings to practice live."
+                            } else {
+                                "The Gym listens live through the mic. Nothing is recorded."
+                            },
+                            color = SwaraColors.Ink,
+                        )
                         Button(
-                            onClick = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                            onClick = {
+                                if (micPermanentlyDenied) {
+                                    com.swaralab.ui.MediaPermissions.openAppSettings(context)
+                                } else {
+                                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Allow microphone") }
+                        ) {
+                            Text(if (micPermanentlyDenied) "Open app settings" else "Allow microphone")
+                        }
                     }
                 }
             }

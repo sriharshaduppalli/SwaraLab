@@ -67,6 +67,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -234,7 +235,7 @@ fun StudioRoute(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var lyricTextScale by remember { mutableStateOf(initialLyricTextScale) }
+    var lyricTextScale by rememberSaveable { mutableStateOf(initialLyricTextScale) }
     val viewModel: StudioViewModel = viewModel(
         factory = StudioViewModel.factory(
             sessionId = sessionId,
@@ -320,25 +321,28 @@ fun StudioRoute(
         engineStatus == EngineStatus.PAUSED
     val view = LocalView.current
 
-    var editingTitle by remember { mutableStateOf(false) }
-    var draftTitle by remember(state.title) { mutableStateOf(state.title) }
-    var editingLyrics by remember { mutableStateOf(false) }
-    var draftLyrics by remember(state.rawLyrics) { mutableStateOf(state.rawLyrics) }
-    var pickingRoute by remember { mutableStateOf(false) }
-    var showMusical by remember { mutableStateOf(false) }
-    var rightsOk by remember { mutableStateOf(false) }
-    var confirmLeave by remember { mutableStateOf(false) }
-    var pendingDeleteTake by remember { mutableStateOf<String?>(null) }
-    var showSingChooser by remember { mutableStateOf(false) }
-    var showMicRationale by remember { mutableStateOf(false) }
-    var showReadRationale by remember { mutableStateOf(false) }
-    var recordAfterImport by remember { mutableStateOf(false) }
-    var showBackingDesk by remember { mutableStateOf(false) }
-    var karaokePrep by remember { mutableStateOf(false) }
+    var editingTitle by rememberSaveable { mutableStateOf(false) }
+    var draftTitle by rememberSaveable(state.title) { mutableStateOf(state.title) }
+    var editingLyrics by rememberSaveable { mutableStateOf(false) }
+    var draftLyrics by rememberSaveable(state.rawLyrics) { mutableStateOf(state.rawLyrics) }
+    var pickingRoute by rememberSaveable { mutableStateOf(false) }
+    var showMusical by rememberSaveable { mutableStateOf(false) }
+    var rightsOk by rememberSaveable { mutableStateOf(false) }
+    var confirmLeave by rememberSaveable { mutableStateOf(false) }
+    var confirmReviewLeave by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteTake by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSingChooser by rememberSaveable { mutableStateOf(false) }
+    var showMicRationale by rememberSaveable { mutableStateOf(false) }
+    var showReadRationale by rememberSaveable { mutableStateOf(false) }
+    var micPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
+    var readPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
+    var recordAfterImport by rememberSaveable { mutableStateOf(false) }
+    var showBackingDesk by rememberSaveable { mutableStateOf(false) }
+    var karaokePrep by rememberSaveable { mutableStateOf(false) }
 
     val studioOverlayOpen = editingTitle || editingLyrics || pickingRoute || showMusical || showBackingDesk
     BackHandler(isCapturing) { confirmLeave = true }
-    BackHandler(pendingKeep != null && !isCapturing) { }
+    BackHandler(pendingKeep != null && !isCapturing) { confirmReviewLeave = true }
     BackHandler(!isCapturing && pendingKeep == null && karaokePrep) { karaokePrep = false }
     BackHandler(!isCapturing && pendingKeep == null && karaokePrep && state.kind == SessionKind.PRACTICE) {
         viewModel.exitPractice()
@@ -364,7 +368,9 @@ fun StudioRoute(
         onCaptureActive(isCapturing)
         onDispose {
             view.keepScreenOn = false
-            onCaptureActive(false)
+            if (!MediaPermissions.isChangingConfigurations(context)) {
+                onCaptureActive(false)
+            }
         }
     }
 
@@ -394,7 +400,9 @@ fun StudioRoute(
         onDispose {
             cameraController.stop()
             cameraController.release()
-            viewModel.stopAudioOnExit()
+            if (!MediaPermissions.isChangingConfigurations(context)) {
+                viewModel.stopAudioOnExit()
+            }
         }
     }
 
@@ -421,6 +429,12 @@ fun StudioRoute(
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                if (MediaPermissions.hasRecordAudio(context)) {
+                    micPermanentlyDenied = false
+                }
+                if (MediaPermissions.hasAudioRead(context)) {
+                    readPermanentlyDenied = false
+                }
                 viewModel.refreshFromLifecycle()
             } else if (event == Lifecycle.Event.ON_STOP) {
                 viewModel.flushAutoSave()
@@ -479,17 +493,29 @@ fun StudioRoute(
         if (grants[Manifest.permission.RECORD_AUDIO] != false &&
             MediaPermissions.hasRecordAudio(context)
         ) {
+            micPermanentlyDenied = false
             viewModel.toggleRecording()
         } else {
+            micPermanentlyDenied = !MediaPermissions.hasRecordAudio(context) &&
+                !MediaPermissions.shouldShowRationale(context, Manifest.permission.RECORD_AUDIO)
             viewModel.onPermissionDenied(copy.micNeeded)
         }
     }
 
     val audioReadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { _ ->
+    ) { granted ->
         showReadRationale = false
-        backingFileLauncher.launch(arrayOf("audio/*"))
+        if (granted || MediaPermissions.hasAudioRead(context)) {
+            readPermanentlyDenied = false
+            backingFileLauncher.launch(arrayOf("audio/*"))
+        } else {
+            readPermanentlyDenied = !MediaPermissions.shouldShowRationale(
+                context,
+                MediaPermissions.audioReadPermission(),
+            )
+            backingFileLauncher.launch(arrayOf("audio/*"))
+        }
     }
 
     fun neededRecordPermissions(): List<String> = buildList {
@@ -527,8 +553,8 @@ fun StudioRoute(
         }
     }
 
-    var appliedInitialSing by remember { mutableStateOf(false) }
-    var openedPractice by remember { mutableStateOf(false) }
+    var appliedInitialSing by rememberSaveable { mutableStateOf(false) }
+    var openedPractice by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.kind) {
         if (state.kind == SessionKind.PRACTICE && !openedPractice) {
             openedPractice = true
@@ -601,9 +627,9 @@ fun StudioRoute(
     }
     val showKaraoke = isCapturing || pendingKeep != null || karaokePrep ||
         stageTake is com.swaralab.domain.audio.StageTakeState.Error
-    if (!showKaraoke) pendingKeep?.let { pending ->
+    if (confirmReviewLeave) pendingKeep?.let { pending ->
         AlertDialog(
-            onDismissRequest = { },
+            onDismissRequest = { confirmReviewLeave = false },
             title = { Text(copy.keepTake) },
             text = {
                 Text(
@@ -616,18 +642,33 @@ fun StudioRoute(
             },
             confirmButton = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Button(onClick = { viewModel.keepPendingTake(onPublish) }) {
+                    Button(
+                        onClick = {
+                            confirmReviewLeave = false
+                            viewModel.keepPendingTake(onPublish)
+                        },
+                    ) {
                         Text(copy.keepAndMix)
                     }
-                    TextButton(onClick = { viewModel.keepPendingTake() }) {
+                    TextButton(
+                        onClick = {
+                            confirmReviewLeave = false
+                            viewModel.keepPendingTake()
+                        },
+                    ) {
                         Text(copy.keepTake)
                     }
                 }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = viewModel::retryPendingTake) { Text("Retry") }
-                    TextButton(onClick = viewModel::discardPendingTake) { Text(copy.discardTake) }
+                    TextButton(
+                        onClick = {
+                            confirmReviewLeave = false
+                            viewModel.discardPendingTake()
+                        },
+                    ) { Text(copy.discardTake) }
+                    TextButton(onClick = { confirmReviewLeave = false }) { Text(copy.stayOnStage) }
                 }
             },
         )
@@ -721,6 +762,7 @@ fun StudioRoute(
             onTrackGain = viewModel::setTrackGain,
             onEffectChange = viewModel::setLiveEffect,
             onSave = { viewModel.keepPendingTake(onPublish) },
+            onKeepOnStage = { viewModel.keepPendingTake() },
             onShare = {
                 val relative = pendingKeep?.finished?.relativePath
                     ?: (stageTake as? StageTakeState.Review)?.dryVocalPath
@@ -733,14 +775,21 @@ fun StudioRoute(
                 viewModel.retryTake()
             },
             onBack = {
-                if (karaokePrep && !isCapturing && pendingKeep == null) {
-                    karaokePrep = false
-                } else {
-                    onBack()
+                when {
+                    pendingKeep != null && !isCapturing -> confirmReviewLeave = true
+                    karaokePrep && !isCapturing -> karaokePrep = false
+                    else -> onBack()
                 }
             },
             onPickTrack = { pickBacking() },
-            onRequestPermission = { recordPermissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
+            onRequestPermission = {
+                if (micPermanentlyDenied) {
+                    MediaPermissions.openAppSettings(context)
+                } else {
+                    recordPermissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                }
+            },
+            permissionPermanentlyDenied = micPermanentlyDenied,
             punchStartMs = state.punchStartMs,
             onRetakeLine = { start, end -> viewModel.retakeLine(start, end) },
             lyricTextScale = lyricTextScale,
@@ -1478,10 +1527,15 @@ fun StudioRoute(
         PermissionRationale(
             title = copy.micNeeded,
             message = copy.micNeeded,
-            grantLabel = copy.grantPermission,
+            grantLabel = if (micPermanentlyDenied) "Open app settings" else copy.grantPermission,
             denyLabel = copy.notNow,
             onGrant = {
-                recordPermissionLauncher.launch(neededRecordPermissions().toTypedArray())
+                if (micPermanentlyDenied) {
+                    showMicRationale = false
+                    MediaPermissions.openAppSettings(context)
+                } else {
+                    recordPermissionLauncher.launch(neededRecordPermissions().toTypedArray())
+                }
             },
             onDeny = { showMicRationale = false },
         )
@@ -1490,10 +1544,15 @@ fun StudioRoute(
         PermissionRationale(
             title = copy.singFromPhone,
             message = copy.storageNeeded,
-            grantLabel = copy.grantPermission,
+            grantLabel = if (readPermanentlyDenied) "Open app settings" else copy.grantPermission,
             denyLabel = copy.notNow,
             onGrant = {
-                audioReadLauncher.launch(MediaPermissions.audioReadPermission())
+                if (readPermanentlyDenied) {
+                    showReadRationale = false
+                    MediaPermissions.openAppSettings(context)
+                } else {
+                    audioReadLauncher.launch(MediaPermissions.audioReadPermission())
+                }
             },
             onDeny = {
                 showReadRationale = false

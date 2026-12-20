@@ -122,11 +122,13 @@ fun StageTakeScreen(
     onTrackGain: (Float) -> Unit,
     onEffectChange: (LiveMonitorEffect) -> Unit = {},
     onSave: () -> Unit,
+    onKeepOnStage: () -> Unit = {},
     onShare: () -> Unit = {},
     onRetry: () -> Unit,
     onBack: () -> Unit,
     onPickTrack: () -> Unit,
     onRequestPermission: () -> Unit,
+    permissionPermanentlyDenied: Boolean = false,
     punchStartMs: Long = 0L,
     onRetakeLine: (startMs: Long, endMs: Long) -> Unit = { _, _ -> },
     lyricTextScale: Float = 1f,
@@ -203,8 +205,26 @@ fun StageTakeScreen(
             onEffectChange = onEffectChange,
             modifier = modifier,
         )
-        is StageTakeState.Review -> ReviewStage(state, onRetakeLine, onSave, onShare, onRetry, modifier)
-        is StageTakeState.Error -> ErrorStage(state.message, error, onRetry, onBack, onPickTrack, onRequestPermission, modifier)
+        is StageTakeState.Review -> ReviewStage(
+            state = state,
+            onRetakeLine = onRetakeLine,
+            onSave = onSave,
+            onKeepOnStage = onKeepOnStage,
+            onShare = onShare,
+            onRetry = onRetry,
+            onBack = onBack,
+            modifier = modifier,
+        )
+        is StageTakeState.Error -> ErrorStage(
+            message = state.message,
+            error = error,
+            onRetry = onRetry,
+            onBack = onBack,
+            onPickTrack = onPickTrack,
+            onRequestPermission = onRequestPermission,
+            permissionPermanentlyDenied = permissionPermanentlyDenied,
+            modifier = modifier,
+        )
     }
 }
 
@@ -388,7 +408,7 @@ private fun RecordingStage(
         AnimatedMusicBackground(intensity = 0.8f + state.voiceLevel * 0.5f, voiceLevel = state.voiceLevel)
         SoftGlowOrb(modifier = Modifier.align(Alignment.TopEnd).offset(x = 40.dp, y = (-60).dp))
         SoftGlowOrb(
-            color = Color(0xFFBB86FC),
+            color = SwaraColors.Gold,
             modifier = Modifier.align(Alignment.BottomStart).offset(x = (-40).dp, y = 80.dp),
         )
         Column(
@@ -690,8 +710,10 @@ private fun ReviewStage(
     state: StageTakeState.Review,
     onRetakeLine: (startMs: Long, endMs: Long) -> Unit,
     onSave: () -> Unit,
+    onKeepOnStage: () -> Unit,
     onShare: () -> Unit,
     onRetry: () -> Unit,
+    onBack: () -> Unit,
     modifier: Modifier,
 ) {
     val copy = LocalAppCopy.current
@@ -709,6 +731,12 @@ private fun ReviewStage(
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Start,
+        ) {
+            TextButton(onClick = onBack) { Text(copy.back, color = SwaraColors.Ink) }
+        }
         Box(Modifier.size(72.dp).scale(check), contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(72.dp)) {
                 drawCircle(SwaraColors.Teal.copy(alpha = 0.18f))
@@ -891,7 +919,13 @@ private fun ReviewStage(
                 Text(copy.shareTake)
             }
         }
-        TextButton(onClick = onRetry) { Text("Try again") }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onKeepOnStage) { Text(copy.keepTake) }
+            TextButton(onClick = onRetry) { Text("Try again") }
+        }
     }
 }
 
@@ -903,11 +937,12 @@ private fun ErrorStage(
     onBack: () -> Unit,
     onPickTrack: () -> Unit,
     onRequestPermission: () -> Unit,
+    permissionPermanentlyDenied: Boolean = false,
     modifier: Modifier,
 ) {
     val recovery = error?.recovery() ?: ErrorRecovery.RETRY
     val retry = when (recovery) {
-        ErrorRecovery.PERMISSION -> "Grant permission" to onRequestPermission
+        ErrorRecovery.PERMISSION -> (if (permissionPermanentlyDenied) "Open app settings" else "Grant permission") to onRequestPermission
         ErrorRecovery.PICK_TRACK -> "Choose another track" to onPickTrack
         ErrorRecovery.FREE_SPACE -> "Retry after freeing space" to onRetry
         ErrorRecovery.RESTART -> "Restart" to onRetry

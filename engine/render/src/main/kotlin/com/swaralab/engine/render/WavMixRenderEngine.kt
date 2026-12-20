@@ -730,8 +730,10 @@ class WavMixRenderEngine(
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            // Cap decoding at 6 minutes max to protect memory
-            val maxDecodedBytes = sourceRate * channels * 2 * AudioSpec.MAX_DECODE_SECONDS
+            // Cap decoding at AudioSpec.MAX_DECODE_SECONDS (15 minutes) without Int overflow
+            val maxDecodedBytes = (sourceRate.toLong() * channels * AudioSpec.BYTES_PER_PCM16_SAMPLE * AudioSpec.MAX_DECODE_SECONDS)
+                .coerceAtMost((Int.MAX_VALUE - 65_536).toLong())
+                .toInt()
 
             while (!outputDone && pcmOut.size() < maxDecodedBytes) {
                 if (!inputDone) {

@@ -202,11 +202,11 @@ fun AnimatedMusicBackground(
                     drawRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                Color(0xFF0A0A0F),
-                                Color(0xFF1A237E).copy(alpha = 0.55f * energy * pulse),
-                                Color(0xFF006064).copy(alpha = 0.45f * energy),
-                                Color(0xFF4A148C).copy(alpha = 0.3f * energy * pulse),
-                                Color(0xFF0A0A0F),
+                                paper,
+                                teal.copy(alpha = 0.28f * energy * pulse),
+                                gold.copy(alpha = 0.22f * energy),
+                                rose.copy(alpha = 0.16f * energy * pulse),
+                                paper,
                             ),
                             start = Offset(shift * 0.3f, 0f),
                             end = Offset(shift, 1400f),
@@ -233,7 +233,7 @@ fun AnimatedMusicBackground(
 
 @Composable
 fun SoftGlowOrb(
-    color: Color = Color(0xFF00E5FF),
+    color: Color = SwaraColors.Teal,
     modifier: Modifier = Modifier,
     size: Dp = 280.dp,
 ) {
@@ -426,7 +426,7 @@ fun PulsingRecordButton(
     ) {
         Text(
             text = label,
-            color = Color.White,
+            color = SwaraColors.onFill(color),
             style = if (label.length > 1) {
                 MaterialTheme.typography.titleMedium
             } else {
@@ -473,17 +473,22 @@ fun BoothShimmer(modifier: Modifier = Modifier) {
     )
 }
 
-fun Modifier.stageGlow(voiceLevel: Float): Modifier = drawBehind {
-    val voice = voiceLevel.coerceIn(0f, 1f)
-    drawRect(Color(0xFF0A0A0F))
-    drawCircle(
-        color = Color(0xFF00E5FF).copy(alpha = 0.10f + voice * 0.28f),
-        radius = size.minDimension * (0.55f + voice * 0.18f),
-        center = Offset(size.width / 2f, size.height * 0.42f),
-    )
-    drawCircle(
-        color = Color(0xFFBB86FC).copy(alpha = 0.08f + voice * 0.12f),
-        radius = size.minDimension * 0.38f + voice * 0.1f * size.minDimension,
-        center = Offset(size.width * 0.2f, size.height * 0.78f),
-    )
+fun Modifier.stageGlow(voiceLevel: Float): Modifier = composed {
+    val paper = SwaraColors.Paper
+    val teal = SwaraColors.Teal
+    val gold = SwaraColors.Gold
+    drawBehind {
+        val voice = voiceLevel.coerceIn(0f, 1f)
+        drawRect(paper)
+        drawCircle(
+            color = teal.copy(alpha = 0.10f + voice * 0.28f),
+            radius = size.minDimension * (0.55f + voice * 0.18f),
+            center = Offset(size.width / 2f, size.height * 0.42f),
+        )
+        drawCircle(
+            color = gold.copy(alpha = 0.08f + voice * 0.12f),
+            radius = size.minDimension * 0.38f + voice * 0.1f * size.minDimension,
+            center = Offset(size.width * 0.2f, size.height * 0.78f),
+        )
+    }
 }
