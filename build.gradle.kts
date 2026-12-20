@@ -19,7 +19,64 @@ val compileSdkLevel = libs.versions.compileSdk.get().toInt()
 val minSdkLevel = libs.versions.minSdk.get().toInt()
 val targetSdkLevel = libs.versions.targetSdk.get().toInt()
 
+// Keeps configuration in the shared files under core/domain/.../config and
+// .../layout. Each rule: what must not appear, and the only file allowed to hold it.
+class ConfigRule(val name: String, val pattern: Regex, val allowedIn: String?, val mainOnly: Boolean)
+
+val configRules = listOf(
+    ConfigRule("absolute user path", Regex("""[A-Za-z]:[\\/]+Users[\\/]|/home/\w|/Users/\w"""), null, mainOnly = false),
+    ConfigRule("feed URL", Regex("""raw\.githubusercontent\.com"""), "config/AppConfig.kt", mainOnly = true),
+    ConfigRule("support email", Regex("""bysel\.trader@"""), "config/AppConfig.kt", mainOnly = true),
+    ConfigRule("studio sample rate", Regex("""\b48_?000\b(?![.\d])"""), "config/AudioSpec.kt", mainOnly = true),
+    ConfigRule("app storage path", Regex("\"swaralab/"), "layout/AppStorage.kt", mainOnly = true),
+    ConfigRule(
+        "share-app package",
+        Regex("\"com\\.(whatsapp|instagram\\.android|google\\.android\\.youtube)"),
+        "config/ShareTargets.kt",
+        mainOnly = true,
+    ),
+)
+
+fun findHardcodedConfig(roots: List<File>, repoRoot: File): List<String> {
+    val violations = mutableListOf<String>()
+    for (root in roots) {
+        if (!root.isDirectory) continue
+        for (file in root.walkTopDown()) {
+            if (!file.isFile || file.extension !in setOf("kt", "py")) continue
+            val path = file.invariantSeparatorsPath
+            val isMain = "/src/main/" in path || "/tools/" in path
+            for ((index, line) in file.readLines().withIndex()) {
+                for (rule in configRules) {
+                    if (rule.mainOnly && !isMain) continue
+                    if (rule.allowedIn != null && path.endsWith(rule.allowedIn)) continue
+                    if (!rule.pattern.containsMatchIn(line)) continue
+                    val where = file.relativeTo(repoRoot).invariantSeparatorsPath
+                    val hint = if (rule.allowedIn != null) " (belongs in ${rule.allowedIn})" else ""
+                    violations += "$where:${index + 1}: ${rule.name}$hint"
+                }
+            }
+        }
+    }
+    return violations
+}
+
+val checkHardcodedConfig = tasks.register("checkHardcodedConfig") {
+    group = "verification"
+    description = "Fails when paths, URLs or shared constants are hardcoded outside their config files."
+    val sourceRoots = subprojects.map { it.file("src") } + rootProject.file("tools")
+    val repoRoot = rootDir
+    inputs.files(sourceRoots.map { fileTree(it) { include("**/*.kt", "**/*.py") } })
+    doLast {
+        val violations = findHardcodedConfig(sourceRoots, repoRoot)
+        if (violations.isNotEmpty()) {
+            throw GradleException("Hardcoded configuration found:\n" + violations.joinToString("\n"))
+        }
+    }
+}
+
 subprojects {
+    tasks.matching { it.name == "check" }.configureEach { dependsOn(checkHardcodedConfig) }
+
     plugins.withId("com.android.application") {
         extensions.configure<com.android.build.api.dsl.ApplicationExtension> {
             compileSdk = compileSdkLevel

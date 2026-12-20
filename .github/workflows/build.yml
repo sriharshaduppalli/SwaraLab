@@ -31,6 +31,9 @@ jobs:
 
       # The ubuntu runners ship the Android SDK with licenses pre-accepted;
       # AGP auto-installs any missing platform, build-tools, NDK or CMake.
+      - name: No hardcoded paths, URLs or shared constants
+        run: ./gradlew checkHardcodedConfig --console=plain
+
       - name: Unit tests (all modules)
         run: ./gradlew test --stacktrace --console=plain
 
