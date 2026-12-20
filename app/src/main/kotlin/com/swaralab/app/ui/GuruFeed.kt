@@ -5,6 +5,7 @@ import android.content.Context
 import com.swaralab.domain.config.AppConfig
 import com.swaralab.domain.learn.GuruManifestParser
 import com.swaralab.domain.learn.GuruProfile
+import com.swaralab.domain.learn.plainEmailOrNull
 import com.swaralab.app.net.HttpFetch
 import com.swaralab.domain.config.NetworkConfig
 import java.io.File
@@ -42,8 +43,7 @@ object GuruFeed {
 
     /** Waitlist address from cache/assets, or the bundled fallback. */
     fun notifyEmail(context: Context): String? =
-        GuruManifestParser.parseManifest(readManifestRaw(context))
-            .notifyEmail?.takeIf { it.contains("@") }
+        plainEmailOrNull(GuruManifestParser.parseManifest(readManifestRaw(context)).notifyEmail)
             ?: BUNDLED_NOTIFY_EMAIL
 
     suspend fun refresh(context: Context): Boolean = withContext(Dispatchers.IO) {

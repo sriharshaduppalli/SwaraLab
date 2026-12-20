@@ -7,6 +7,16 @@ import org.junit.Test
 
 class GuruManifestTest {
     @Test
+    fun plainEmailRejectsMailtoParameterInjection() {
+        assertEquals("waitlist@swaralab.app", plainEmailOrNull("  waitlist@swaralab.app "))
+        assertNull(plainEmailOrNull("me@evil.example?bcc=all@x.com"))
+        assertNull(plainEmailOrNull("a@b.com&body=hi"))
+        assertNull(plainEmailOrNull("two words@x.com"))
+        assertNull(plainEmailOrNull("not-an-email"))
+        assertNull(plainEmailOrNull(null))
+    }
+
+    @Test
     fun parsesEnabledTeachersAndDropsUnverifiedOnes() {
         val gurus = GuruManifestParser.parse(
             """

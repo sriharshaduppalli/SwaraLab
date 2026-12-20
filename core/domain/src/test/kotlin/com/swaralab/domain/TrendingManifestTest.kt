@@ -35,6 +35,21 @@ class TrendingManifestTest {
     }
 
     @Test
+    fun cleartextAudioAndLyricsUrlsAreDropped() {
+        val songs = TrendingManifestParser.parse(
+            """
+            {"version":1,"songs":[
+              {"id":"plain","title":"Plain HTTP","license":"CC0",
+               "audioUrl":"http://example.com/song.mp3","lyricsLrcUrl":"http://example.com/a.lrc"}
+            ]}
+            """.trimIndent(),
+        )
+        assertEquals(1, songs.size)
+        assertEquals(null, songs[0].audioUrl)
+        assertEquals(null, songs[0].lyricsLrcUrl)
+    }
+
+    @Test
     fun malformedManifestsYieldEmptyListInsteadOfCrashing() {
         assertTrue(TrendingManifestParser.parse("").isEmpty())
         assertTrue(TrendingManifestParser.parse("not json at all").isEmpty())

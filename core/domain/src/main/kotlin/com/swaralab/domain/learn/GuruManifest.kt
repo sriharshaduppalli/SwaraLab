@@ -55,6 +55,11 @@ object GuruManifestParser {
 
 enum class GuruContactChannel { BOOKING, WHATSAPP, EMAIL }
 
+private val PlainEmail = Regex("[^\\s@?&#]+@[^\\s@?&#]+\\.[^\\s@?&#]+")
+
+/** A bare address safe to put in a mailto: link (no extra recipients, subject or body). */
+fun plainEmailOrNull(raw: String?): String? = raw?.trim()?.takeIf { it.matches(PlainEmail) }
+
 /** Choosing a contact button must never silently open a different channel. */
 fun GuruProfile.contactLinks(): Map<GuruContactChannel, String> = buildMap {
     bookingUrl?.trim()?.takeIf { url ->
@@ -66,7 +71,7 @@ fun GuruProfile.contactLinks(): Map<GuruContactChannel, String> = buildMap {
     whatsappNumber?.filter { it in '0'..'9' }?.takeIf { it.length in 7..15 }?.let {
         put(GuruContactChannel.WHATSAPP, "https://wa.me/$it")
     }
-    contactEmail?.trim()?.takeIf { it.matches(Regex("[^\\s@?&#]+@[^\\s@?&#]+\\.[^\\s@?&#]+")) }?.let {
+    plainEmailOrNull(contactEmail)?.let {
         put(GuruContactChannel.EMAIL, "mailto:$it")
     }
 }

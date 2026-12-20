@@ -54,9 +54,9 @@ object TrendingManifestParser {
                 keyName = dto.keyName.ifBlank { "C" },
                 license = dto.license,
                 year = dto.year,
-                audioUrl = dto.audioUrl?.takeIf { it.startsWith("http") },
+                audioUrl = dto.audioUrl?.takeIf { it.startsWith("https://") },
                 sourcePage = dto.sourcePage,
-                lyricsLrcUrl = dto.lyricsLrcUrl?.takeIf { it.startsWith("http") },
+                lyricsLrcUrl = dto.lyricsLrcUrl?.takeIf { it.startsWith("https://") },
                 lyricsLrc = dto.lyricsLrc?.takeIf { it.isNotBlank() },
                 blurb = dto.blurb,
             )
