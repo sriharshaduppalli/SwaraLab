@@ -1,5 +1,6 @@
 package com.swaralab.feature.publish
 
+import com.swaralab.domain.config.ShareTargets
 import com.swaralab.domain.model.PublishTarget
 import com.swaralab.domain.port.ExportKind
 import com.swaralab.domain.port.ExportRequest
@@ -10,9 +11,9 @@ internal object PublishExportPolicy {
 
     fun shareKind(target: PublishTarget, hasCameraVideo: Boolean, packageName: String?): ExportKind {
         val video = if (hasCameraVideo) ExportKind.VIDEO else ExportKind.LYRIC_VIDEO
-        return when (packageName) {
-            "com.whatsapp", "com.whatsapp.w4b" -> ExportKind.COMPACT
-            "com.instagram.android", "com.google.android.youtube" -> video
+        return when {
+            ShareTargets.isWhatsApp(packageName) -> ExportKind.COMPACT
+            ShareTargets.wantsVideo(packageName) -> video
             else -> when (target) {
                 PublishTarget.MASTER -> ExportKind.MIX
                 PublishTarget.WHATSAPP -> ExportKind.COMPACT

@@ -60,6 +60,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.swaralab.domain.config.AppConfig
 import com.swaralab.domain.layout.SessionLayout
 import com.swaralab.domain.model.Account
 import com.swaralab.domain.model.SessionKind
@@ -834,7 +835,7 @@ fun AccountRoute(
                         "sessions, and imported tracks stay in this app’s private storage. A foreground " +
                         "microphone notification keeps your take alive if the screen locks. Speech recognition " +
                         "is not started while recording. Exports only leave this phone when you choose Share or Save. " +
-                        "Questions: bysel.trader@gmail.com",
+                        "Questions: ${AppConfig.SUPPORT_EMAIL}",
                 )
             },
             confirmButton = {

@@ -2,6 +2,7 @@ package com.swaralab.app.ui
 
 import android.content.Context
 import com.swaralab.domain.audio.TrendingManifestParser
+import com.swaralab.domain.config.AppConfig
 import com.swaralab.domain.audio.TrendingSong
 import java.io.File
 import java.net.HttpURLConnection
@@ -17,8 +18,7 @@ import kotlinx.coroutines.withContext
  * always remains available.
  */
 object TrendingFeed {
-    const val MANIFEST_URL =
-        "https://raw.githubusercontent.com/sriharshaduppalli/SwaraLab/main/docs/trending.json"
+    const val MANIFEST_URL = AppConfig.TRENDING_MANIFEST_URL
 
     private fun cacheFile(context: Context): File =
         File(File(context.filesDir, "swaralab"), "trending-cache.json")

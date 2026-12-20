@@ -1,5 +1,6 @@
 package com.swaralab.feature.publish
 
+import com.swaralab.domain.config.ShareTargets
 import com.swaralab.domain.model.PublishTarget
 import com.swaralab.domain.model.VocalChain
 import com.swaralab.domain.port.ExportKind
@@ -29,9 +30,9 @@ class PublishExportPolicyTest {
 
     @Test
     fun appChoiceWinsOverDefaultTargetWhenCreatingAnExport() {
-        assertEquals(ExportKind.LYRIC_VIDEO, PublishExportPolicy.shareKind(PublishTarget.WHATSAPP, false, "com.instagram.android"))
-        assertEquals(ExportKind.VIDEO, PublishExportPolicy.shareKind(PublishTarget.MASTER, true, "com.google.android.youtube"))
-        assertEquals(ExportKind.COMPACT, PublishExportPolicy.shareKind(PublishTarget.REELS, true, "com.whatsapp.w4b"))
+        assertEquals(ExportKind.LYRIC_VIDEO, PublishExportPolicy.shareKind(PublishTarget.WHATSAPP, false, ShareTargets.INSTAGRAM))
+        assertEquals(ExportKind.VIDEO, PublishExportPolicy.shareKind(PublishTarget.MASTER, true, ShareTargets.YOUTUBE))
+        assertEquals(ExportKind.COMPACT, PublishExportPolicy.shareKind(PublishTarget.REELS, true, ShareTargets.WHATSAPP_BUSINESS))
         assertEquals(ExportKind.MIX, PublishExportPolicy.shareKind(PublishTarget.MASTER, false, "not.whatsapp"))
     }
 

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import com.swaralab.domain.config.ShareTargets
 
 /**
  * Open-source Android share: system ACTION_SEND, no Instagram / YouTube / WhatsApp SDK.
@@ -18,10 +19,10 @@ object PreferredShare {
     )
 
     val catalog = listOf(
-        Target("com.whatsapp", "WhatsApp", wantsVideo = false),
-        Target("com.whatsapp.w4b", "WhatsApp", wantsVideo = false),
-        Target("com.instagram.android", "Instagram", wantsVideo = true),
-        Target("com.google.android.youtube", "YouTube", wantsVideo = true),
+        Target(ShareTargets.WHATSAPP, "WhatsApp", wantsVideo = false),
+        Target(ShareTargets.WHATSAPP_BUSINESS, "WhatsApp", wantsVideo = false),
+        Target(ShareTargets.INSTAGRAM, "Instagram", wantsVideo = true),
+        Target(ShareTargets.YOUTUBE, "YouTube", wantsVideo = true),
     )
 
     fun installed(context: Context, mime: String): List<Target> {

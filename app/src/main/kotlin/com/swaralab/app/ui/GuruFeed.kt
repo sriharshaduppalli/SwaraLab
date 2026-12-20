@@ -1,6 +1,7 @@
 package com.swaralab.app.ui
 
 import android.content.Context
+import com.swaralab.domain.config.AppConfig
 import com.swaralab.domain.learn.GuruManifestParser
 import com.swaralab.domain.learn.GuruProfile
 import java.io.File
@@ -16,11 +17,10 @@ import kotlinx.coroutines.withContext
  * payment happen directly between the singer and the teacher.
  */
 object GuruFeed {
-    const val MANIFEST_URL =
-        "https://raw.githubusercontent.com/sriharshaduppalli/SwaraLab/main/docs/gurus.json"
+    const val MANIFEST_URL = AppConfig.GURUS_MANIFEST_URL
 
     /** Bundled fallback so the waitlist works before the first successful fetch. */
-    const val BUNDLED_NOTIFY_EMAIL = "bysel.trader@gmail.com"
+    const val BUNDLED_NOTIFY_EMAIL = AppConfig.SUPPORT_EMAIL
 
     private fun cacheFile(context: Context): File =
         File(File(context.filesDir, "swaralab"), "gurus-cache.json")

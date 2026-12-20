@@ -63,6 +63,34 @@ base {
     archivesName.set(releaseArtifactName)
 }
 
+// docs/gurus.json is the published teacher feed; the app bundles the same file
+// as its offline fallback instead of keeping a second copy in src/main/assets.
+abstract class BundleFeedAssets : DefaultTask() {
+    @get:InputFiles
+    abstract val feeds: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        feeds.files.forEach { it.copyTo(out.resolve(it.name), overwrite = true) }
+    }
+}
+
+val bundleFeedAssets = tasks.register<BundleFeedAssets>("bundleFeedAssets") {
+    feeds.from(rootProject.file("docs/gurus.json"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(bundleFeedAssets, BundleFeedAssets::outputDir)
+    }
+}
+
 tasks.matching { it.name == "bundleRelease" }.configureEach {
     doLast {
         val releaseOutputDir = layout.buildDirectory.dir("outputs/bundle/release").get().asFile
