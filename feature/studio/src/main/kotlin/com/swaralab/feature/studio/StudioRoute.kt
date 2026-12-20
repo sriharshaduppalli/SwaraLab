@@ -339,7 +339,7 @@ fun StudioRoute(
     BackHandler(isCapturing) { confirmLeave = true }
     BackHandler(pendingKeep != null && !isCapturing) { }
     BackHandler(!isCapturing && pendingKeep == null && karaokePrep) { karaokePrep = false }
-    BackHandler(!isCapturing && pendingKeep == null && state.kind == SessionKind.PRACTICE) {
+    BackHandler(!isCapturing && pendingKeep == null && karaokePrep && state.kind == SessionKind.PRACTICE) {
         viewModel.exitPractice()
         karaokePrep = false
     }

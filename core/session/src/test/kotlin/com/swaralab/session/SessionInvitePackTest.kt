@@ -55,4 +55,46 @@ class SessionInvitePackTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun importRejectsClipPathsThatEscapeTheSessionAndCleansUp() {
+        val root = Files.createTempDirectory("swaralab-invite-evil").toFile()
+        try {
+            val ids = UuidIdGenerator()
+            val clock = SystemClock()
+            val codec = SessionCodec()
+            val reducer = SessionReducer(ids, clock)
+            var document = reducer.create(SessionKind.SONG, "Evil")
+            val backing = document.tracks.first { it.role == TrackRole.BACKING }.id
+            document = (reducer.apply(
+                document,
+                SessionCommand.ImportBacking(
+                    trackId = backing,
+                    relativePath = SessionLayout.backingFile("guide.wav"),
+                    durationMs = 4_000,
+                    rightsConfirmed = true,
+                    note = "Guide",
+                ),
+            ) as SessionEdit.Applied).document
+            document = document.copy(
+                tracks = document.tracks.map { track ->
+                    track.copy(clips = track.clips.map { it.copy(sourceRelativePath = "../victim/accounts.json") })
+                },
+            )
+            val zip = File(root, "evil.zip")
+            java.util.zip.ZipOutputStream(zip.outputStream()).use { out ->
+                out.putNextEntry(java.util.zip.ZipEntry(SessionLayout.DOCUMENT))
+                out.write(codec.encode(document).toByteArray(Charsets.UTF_8))
+                out.closeEntry()
+            }
+
+            val before = root.listFiles()!!.map { it.name }.toSet()
+            val imported = SessionInvitePack(root, codec, ids, clock).importZip(zip)
+
+            assertEquals(null, imported)
+            assertEquals(before, root.listFiles()!!.map { it.name }.toSet())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

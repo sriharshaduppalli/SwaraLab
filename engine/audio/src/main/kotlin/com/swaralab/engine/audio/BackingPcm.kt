@@ -15,6 +15,10 @@ import kotlin.math.min
 internal object BackingPcm {
     data class BedPcm(val pcm: ShortArray, val truncated: Boolean)
 
+    // MediaFormat.getInteger(key, default) is API 29+; minSdk is 26.
+    private fun MediaFormat.intOr(key: String, fallback: Int): Int =
+        if (containsKey(key)) getInteger(key) else fallback
+
     fun loadMono48k(file: File, targetRate: Int = 48_000): BedPcm? {
         if (!file.isFile) return null
         readWavMono(file, targetRate)?.let { return it }
@@ -86,8 +90,8 @@ internal object BackingPcm {
         }
         extractor.selectTrack(track)
         val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
-        var sourceRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE, targetRate)
-        var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 1).coerceAtLeast(1)
+        var sourceRate = format.intOr(MediaFormat.KEY_SAMPLE_RATE, targetRate)
+        var channels = format.intOr(MediaFormat.KEY_CHANNEL_COUNT, 1).coerceAtLeast(1)
         var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
@@ -130,8 +134,8 @@ internal object BackingPcm {
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val outFormat = codec.outputFormat
-                    sourceRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE, sourceRate)
-                    channels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT, channels).coerceAtLeast(1)
+                    sourceRate = outFormat.intOr(MediaFormat.KEY_SAMPLE_RATE, sourceRate)
+                    channels = outFormat.intOr(MediaFormat.KEY_CHANNEL_COUNT, channels).coerceAtLeast(1)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                         pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
                     }

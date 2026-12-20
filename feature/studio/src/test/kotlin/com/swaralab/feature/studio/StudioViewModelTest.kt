@@ -484,6 +484,7 @@ class StudioViewModelTest {
                 kind = it.kind,
                 updatedAtEpochMs = it.updatedAtEpochMs,
                 takeCount = it.tracks.filter { t -> t.role != TrackRole.BACKING }.sumOf { t -> t.clips.size },
+                hasBacking = it.tracks.any { t -> t.role == TrackRole.BACKING && t.clips.isNotEmpty() },
             )
         }
 

@@ -58,13 +58,20 @@ class StartSession(
     private val createSession: CreateSession,
     private val listSessions: ListSessions,
 ) {
-    suspend operator fun invoke(kind: SessionKind): String {
-        val recentEmpty = listSessions().firstOrNull { summary ->
-            summary.kind == kind &&
-                summary.takeCount == 0 &&
-                System.currentTimeMillis() - summary.updatedAtEpochMs < 24 * 60 * 60 * 1000L
+    /**
+     * Flows that attach their own backing track (Import, Trending) must pass
+     * [reuseRecentEmpty] = false so they never overwrite another song.
+     */
+    suspend operator fun invoke(kind: SessionKind, reuseRecentEmpty: Boolean = true): String {
+        if (reuseRecentEmpty) {
+            val recentEmpty = listSessions().firstOrNull { summary ->
+                summary.kind == kind &&
+                    summary.takeCount == 0 &&
+                    !summary.hasBacking &&
+                    System.currentTimeMillis() - summary.updatedAtEpochMs < 24 * 60 * 60 * 1000L
+            }
+            if (recentEmpty != null) return recentEmpty.id
         }
-        if (recentEmpty != null) return recentEmpty.id
         val clock = java.time.LocalTime.now().format(
             java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT),
         )

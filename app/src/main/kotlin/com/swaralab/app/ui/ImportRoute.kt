@@ -92,7 +92,7 @@ class ImportViewModel(
             states.value = ImportState.Processing
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val sessionId = startSession(SessionKind.SONG)
+                    val sessionId = startSession(SessionKind.SONG, reuseRecentEmpty = false)
                     val rawName = displayNameOf(uri)
                     val cleanName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "backing.mp3" }
                     val relative = SessionLayout.backingFile(cleanName)

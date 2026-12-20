@@ -21,6 +21,7 @@ data class SessionSummary(
     val updatedAtEpochMs: Long,
     val takeCount: Int = 0,
     val lastPracticeScore: Int = 0,
+    val hasBacking: Boolean = false,
 )
 
 interface InvitePack {

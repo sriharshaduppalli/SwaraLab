@@ -36,6 +36,7 @@ class InMemorySessions : SessionRepository {
             it.kind,
             it.updatedAtEpochMs,
             takeCount = it.tracks.filter { track -> track.role != TrackRole.BACKING }.sumOf { track -> track.clips.size },
+            hasBacking = it.tracks.any { track -> track.role == TrackRole.BACKING && track.clips.isNotEmpty() },
         )
     }
 

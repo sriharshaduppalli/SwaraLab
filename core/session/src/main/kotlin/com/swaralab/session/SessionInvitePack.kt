@@ -59,23 +59,37 @@ class SessionInvitePack(
 
     override fun importZip(source: File): SessionDocument? {
         if (!source.isFile) return null
-        return runCatching {
-            val newId = ids.newId()
-            val folder = File(root, newId)
+        val newId = ids.newId()
+        val folder = File(root, newId)
+        val imported = runCatching {
             folder.mkdirs()
             SessionLayout.directories.forEach { relative -> File(folder, relative).mkdirs() }
+            val folderPath = folder.canonicalPath + File.separator
             var decoded: SessionDocument? = null
+            var totalBytes = 0L
+            var entryCount = 0
             ZipFile(source).use { zip ->
                 val entries = zip.entries()
                 while (entries.hasMoreElements()) {
                     val entry = entries.nextElement()
                     if (entry.isDirectory) continue
+                    if (++entryCount > MAX_ENTRIES) error("Invite has too many files")
                     val relative = entry.name.replace('\\', '/').trimStart('/')
                     if (!SessionLayout.isSafeRelative(relative) && relative != SessionLayout.DOCUMENT) continue
                     val out = File(folder, relative)
+                    if (!out.canonicalPath.startsWith(folderPath)) continue
                     out.parentFile?.mkdirs()
                     zip.getInputStream(entry).use { input ->
-                        out.outputStream().use { output -> input.copyTo(output) }
+                        out.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                totalBytes += read
+                                if (totalBytes > MAX_TOTAL_BYTES) error("Invite is too large")
+                                output.write(buffer, 0, read)
+                            }
+                        }
                     }
                     if (relative == SessionLayout.DOCUMENT) {
                         decoded = codec.decode(out.readText(Charsets.UTF_8))
@@ -83,6 +97,10 @@ class SessionInvitePack(
                 }
             }
             val original = decoded ?: return@runCatching null
+            val referenced = original.tracks.flatMap { track ->
+                track.clips.flatMap { listOfNotNull(it.sourceRelativePath, it.videoRelativePath) }
+            } + listOfNotNull(original.songwriter.memoRelativePath, original.songwriter.midiRelativePath)
+            if (referenced.any { !isSafeReference(it) }) return@runCatching null
             val now = clock.nowEpochMs()
             val tracks = original.tracks.toMutableList()
             val emptyLeadIndex = tracks.indexOfFirst { it.role == TrackRole.LEAD && it.clips.isEmpty() }
@@ -105,10 +123,20 @@ class SessionInvitePack(
             File(folder, SessionLayout.DOCUMENT).writeText(codec.encode(imported), Charsets.UTF_8)
             imported
         }.getOrNull()
+        if (imported == null) folder.deleteRecursively()
+        return imported
     }
+
+    private fun isSafeReference(path: String): Boolean =
+        SessionLayout.isSafeRelative(path) && '\\' !in path && path.none { it.code < 32 }
 
     private fun inviteTitle(title: String): String {
         val base = title.removePrefix("Invite · ").ifBlank { "Song" }
         return "Invite · $base"
+    }
+
+    private companion object {
+        const val MAX_ENTRIES = 2_000
+        const val MAX_TOTAL_BYTES = 1L * 1024 * 1024 * 1024
     }
 }

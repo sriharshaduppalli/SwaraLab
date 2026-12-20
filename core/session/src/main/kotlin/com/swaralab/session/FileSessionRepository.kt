@@ -57,6 +57,7 @@ class FileSessionRepository(
                         .filter { it.role != TrackRole.BACKING }
                         .sumOf { it.clips.size },
                     lastPracticeScore = document.practice.scorePercent,
+                    hasBacking = document.tracks.any { it.role == TrackRole.BACKING && it.clips.isNotEmpty() },
                 )
             }
             .sortedByDescending { it.updatedAtEpochMs }

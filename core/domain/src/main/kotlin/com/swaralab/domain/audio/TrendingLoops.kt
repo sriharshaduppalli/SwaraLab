@@ -44,7 +44,8 @@ data class TrendingSong(
  * singer finds their sound.
  */
 object TrendingLoops {
-    const val BARS = 8
+    /** Sixteen bars (~30–50s at typical tempos) so a Sing take feels like a song, not a sting. */
+    const val BARS = 16
 
     val catalog: List<TrendingSong> = listOf(
         // Founding six — pan-Indian practice loops.
@@ -106,20 +107,35 @@ object TrendingLoops {
         else renderLoop(song, outFile, fadeEdges)
     }
 
-    /** Beats rendered in a preview excerpt so the teaser starts fast. */
-    const val PREVIEW_MAX_BEATS = 24.0
+    /** Beats rendered in a preview excerpt so the teaser starts fast (~30–40s). */
+    const val PREVIEW_MAX_BEATS = 48.0
+
+    /**
+     * Preview format: 44.1 kHz mono PCM16.
+     * Several OEM MediaPlayer/AudioTrack stacks play our studio 48 kHz stereo
+     * WAVs at half speed; ExoPlayer + this boring format stays realtime.
+     */
+    const val PREVIEW_SAMPLE_RATE = 44_100
 
     /** Renders a short, representative preview excerpt (classics are capped; loops play whole). */
     fun renderPreview(song: TrendingSong, outFile: File): Boolean {
-        val classic = song.classicId?.let { classicById(it) }
-        return if (classic != null) {
-            renderClassic(song, classic, outFile, fadeEdges = false, maxBeats = PREVIEW_MAX_BEATS)
-        } else {
-            renderLoop(song, outFile, fadeEdges = false)
+        val parent = outFile.parentFile ?: return false
+        parent.mkdirs()
+        val stereo = File(parent, "${outFile.name}.stereo48.part")
+        return try {
+            val classic = song.classicId?.let { classicById(it) }
+            val rendered = if (classic != null) {
+                renderClassic(song, classic, stereo, fadeEdges = false, maxBeats = PREVIEW_MAX_BEATS)
+            } else {
+                renderLoop(song, stereo, fadeEdges = false)
+            }
+            rendered && downmixResamplePreview(stereo, outFile) && isPreviewCacheValid(outFile)
+        } finally {
+            stereo.delete()
         }
     }
 
-    /** Guards against stale preview caches written by older builds: must be 48 kHz stereo PCM16. */
+    /** Guards against stale preview caches: must be 44.1 kHz mono PCM16. */
     fun isPreviewCacheValid(file: File): Boolean = runCatching {
         if (!file.isFile || file.length() <= 44L) return false
         val head = ByteArray(44)
@@ -132,12 +148,18 @@ object TrendingLoops {
             }
         }
         val bb = java.nio.ByteBuffer.wrap(head).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val dataBytes = bb.getInt(40)
         String(head, 0, 4, Charsets.US_ASCII) == "RIFF" &&
             String(head, 8, 4, Charsets.US_ASCII) == "WAVE" &&
             bb.getShort(20).toInt() == 1 &&
-            bb.getShort(22).toInt() == 2 &&
-            bb.getInt(24) == 48_000 &&
-            bb.getShort(34).toInt() == 16
+            bb.getShort(22).toInt() == 1 && // mono
+            bb.getInt(24) == PREVIEW_SAMPLE_RATE &&
+            bb.getInt(28) == PREVIEW_SAMPLE_RATE * 2 && // byte rate: mono PCM16
+            bb.getShort(32).toInt() == 2 && // block align
+            bb.getShort(34).toInt() == 16 &&
+            dataBytes > 0 &&
+            dataBytes % 2 == 0 &&
+            file.length() >= 44L + dataBytes.toLong()
     }.getOrDefault(false)
 
     fun lrcFor(song: TrendingSong): String? {
@@ -264,20 +286,49 @@ object TrendingLoops {
             language = "Telugu",
             raga = "Mohana",
             tempoBpm = 84,
+            // Annamacharya pallavi + charanams — enough phrases for a ~45–55s guide take.
             phrases = listOf(
                 ClassicPhrase(
                     listOf(
                         ClassicNote(0, 1.0), ClassicNote(1, 1.0), ClassicNote(2, 1.0), ClassicNote(4, 2.0),
                         ClassicNote(2, 2.0), ClassicNote(0, 1.0),
                     ),
-                    lyric = "కొండలలో నెలకొన్న కొనేటి రాయనివాడు",
+                    lyric = "కొండలలో నెలకొన్న కొనేటి రాయడువాడు",
                 ),
                 ClassicPhrase(
                     listOf(
                         ClassicNote(2, 1.0), ClassicNote(4, 1.0), ClassicNote(5, 1.0), ClassicNote(7, 1.0),
                         ClassicNote(5, 1.0), ClassicNote(4, 1.0), ClassicNote(2, 2.0),
                     ),
-                    lyric = "గಲುಡುಗು ಬಾಲುಡ ಗಲುಡುಗು ಸಿರಿ ಮುಡುಲ",
+                    lyric = "గొలుసుల బాలుడు గొలుసు సిరి ముడులవాడు",
+                ),
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(0, 1.0), ClassicNote(2, 1.0), ClassicNote(4, 1.0), ClassicNote(5, 2.0),
+                        ClassicNote(4, 1.0), ClassicNote(2, 1.0), ClassicNote(0, 2.0),
+                    ),
+                    lyric = "మందార మకరంద మధుపము లైనట్టి వాడు",
+                ),
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(4, 1.0), ClassicNote(5, 1.0), ClassicNote(7, 2.0), ClassicNote(5, 1.0),
+                        ClassicNote(4, 1.0), ClassicNote(2, 1.0), ClassicNote(0, 2.0),
+                    ),
+                    lyric = "కందువ గట్టిన కౌసల్య తనయుడు వాడు",
+                ),
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(0, 1.0), ClassicNote(1, 1.0), ClassicNote(2, 2.0), ClassicNote(4, 2.0),
+                        ClassicNote(2, 1.0), ClassicNote(0, 2.0),
+                    ),
+                    lyric = "అందరికి అందని వాడు అయ్యా అలమేలు మంగ",
+                ),
+                ClassicPhrase(
+                    listOf(
+                        ClassicNote(2, 1.0), ClassicNote(4, 1.0), ClassicNote(5, 1.0), ClassicNote(7, 2.0),
+                        ClassicNote(5, 1.0), ClassicNote(4, 1.0), ClassicNote(2, 1.0), ClassicNote(0, 2.0),
+                    ),
+                    lyric = "ఇందిరా పతి వేంకటేశ్వరుడు ఇతడే మాకు",
                 ),
             ),
         ),
@@ -384,7 +435,7 @@ object TrendingLoops {
                     val release = min(1.0, (noteSamples - i).toDouble() / releaseSamples.coerceAtLeast(1))
                     val env = attack.coerceIn(0.0, 1.0) * release.coerceIn(0.0, 1.0)
                     val vibrato = 1.0 + 0.004 * sin(2.0 * PI * 5.2 * t)
-                    val v = 0.20 * env * sin(2.0 * PI * hz * t * vibrato)
+                    val v = 0.34 * env * sin(2.0 * PI * hz * t * vibrato)
                     left[idx] += v.toFloat()
                     right[idx] += (v * 0.92).toFloat()
                 }
@@ -442,11 +493,12 @@ object TrendingLoops {
             right[i] += (v * 0.78).toFloat()
         }
 
-        // Melody: one tone per beat walking the raga scale over 8 bars.
+        // Melody: tile the raga phrase across every beat so longer loops stay melodic.
         val phrase = melodyPhrase(song.raga)
         val melodyBase = tonic * 2.0
-        for (step in phrase.indices) {
-            val degree = phrase[step]
+        val beatCount = BARS * 4
+        for (step in 0 until beatCount) {
+            val degree = phrase[step % phrase.size]
             if (degree < 0) continue // rest beat
             val semis = scale[degree % scale.size] + 12 * (degree / scale.size)
             val hz = melodyBase * 2.0.pow(semis / 12.0)
@@ -461,7 +513,8 @@ object TrendingLoops {
                 val release = min(1.0, (noteLen - t) / 0.10)
                 val env = attack.coerceIn(0.0, 1.0) * release.coerceIn(0.0, 1.0)
                 val vibrato = 1.0 + 0.004 * sin(2.0 * PI * 5.2 * t)
-                val v = 0.20 * env * sin(2.0 * PI * hz * t * vibrato)
+                // Melody sits above the drone so previews read as a tune, not a tanpura bed.
+                val v = 0.34 * env * sin(2.0 * PI * hz * t * vibrato)
                 left[idx] += v.toFloat()
                 right[idx] += (v * 0.92).toFloat()
             }
@@ -560,6 +613,59 @@ object TrendingLoops {
             buf.putShort((right[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort())
         }
         outFile.parentFile?.mkdirs()
-        outFile.writeBytes(buf.array())
+        // Write only the filled range so trailing allocate() bytes never inflate the file.
+        outFile.outputStream().use { it.write(buf.array(), 0, buf.position()) }
+    }
+
+    /** Studio beds stay 48 kHz stereo; Trending preview downmixes to 44.1 kHz mono. */
+    private fun downmixResamplePreview(stereo48: File, outFile: File): Boolean = runCatching {
+        val bytes = stereo48.readBytes()
+        if (bytes.size <= 44) return false
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        if (bb.getInt(24) != 48_000 || bb.getShort(22).toInt() != 2) return false
+        val frames = (bytes.size - 44) / 4
+        val mono = FloatArray(frames)
+        var o = 44
+        for (i in 0 until frames) {
+            val l = bb.getShort(o).toInt() / 32768f
+            val r = bb.getShort(o + 2).toInt() / 32768f
+            mono[i] = ((l + r) * 0.5f).coerceIn(-1f, 1f)
+            o += 4
+        }
+        val outFrames = ((frames.toLong() * PREVIEW_SAMPLE_RATE) / 48_000L).toInt().coerceAtLeast(1)
+        val resampled = FloatArray(outFrames)
+        val scale = (frames - 1).toDouble().coerceAtLeast(1.0) / (outFrames - 1).coerceAtLeast(1).toDouble()
+        for (i in 0 until outFrames) {
+            val src = (i * scale).coerceIn(0.0, (frames - 1).toDouble())
+            val i0 = src.toInt()
+            val i1 = min(i0 + 1, frames - 1)
+            val frac = (src - i0).toFloat()
+            resampled[i] = mono[i0] * (1f - frac) + mono[i1] * frac
+        }
+        writeMonoWav16(outFile, resampled, PREVIEW_SAMPLE_RATE)
+        outFile.isFile && outFile.length() > 44L
+    }.getOrDefault(false)
+
+    private fun writeMonoWav16(outFile: File, samples: FloatArray, rate: Int) {
+        val n = samples.size
+        val buf = ByteBuffer.allocate(44 + n * 2).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray())
+        buf.putInt(36 + n * 2)
+        buf.put("WAVE".toByteArray())
+        buf.put("fmt ".toByteArray())
+        buf.putInt(16)
+        buf.putShort(1) // PCM
+        buf.putShort(1) // mono
+        buf.putInt(rate)
+        buf.putInt(rate * 2)
+        buf.putShort(2)
+        buf.putShort(16)
+        buf.put("data".toByteArray())
+        buf.putInt(n * 2)
+        for (i in 0 until n) {
+            buf.putShort((samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+        }
+        outFile.parentFile?.mkdirs()
+        outFile.outputStream().use { it.write(buf.array(), 0, buf.position()) }
     }
 }

@@ -162,6 +162,12 @@ fun TrendingRoute(
                 if (q.isEmpty()) true else it.title.contains(q, ignoreCase = true) ||
                     it.language.contains(q, ignoreCase = true)
             }
+            // Real open-license recordings first, then classic guides, then practice loops.
+            .sortedWith(
+                compareBy<TrendingSong> { if (it.isRemote) 0 else 1 }
+                    .thenBy { if (it.classicId != null) 0 else 1 }
+                    .thenBy { it.title },
+            )
     }
     // Three picks rotate weekly so the tab feels alive without a backend.
     val hot = remember(feedVersion) {
@@ -177,7 +183,7 @@ fun TrendingRoute(
         note = null
         scope.launch {
             try {
-                val sessionId = startSession(SessionKind.SONG)
+                val sessionId = startSession(SessionKind.SONG, reuseRecentEmpty = false)
                 val sessionFolder = File(projectsDir, sessionId)
                 val relativePath: String
                 val durationMs: Long
@@ -268,7 +274,7 @@ fun TrendingRoute(
         ) {
             PageHero(
                 title = copy.tabTrending,
-                body = "Practice loops and synthesized guide arrangements across Indian languages, plus open-license recordings when available. Guides are not original vocals; check each recording's license before sharing.",
+                body = "Want a real song? Tap Hear the recording on vintage open-license tracks. Preview practice / Preview guide only play a SwaraLab synth bed (tanpura + scale) — not film or classical studio vocals.",
                 accent = SwaraColors.Rose,
             )
             if (refreshing) {
@@ -503,9 +509,9 @@ private fun ColumnScope.SongCard(
                     if (!song.isRemote) {
                         Text(
                             text = if (song.classicId != null) {
-                                "Synthesized guide · not original vocals · preview is an excerpt"
+                                "Synth guide bed only — same sound in any player; not the original recording"
                             } else {
-                                "Synthesized practice loop · no original vocals"
+                                "Synth practice bed only — same sound in any player; not a studio song"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = SwaraColors.Muted,
@@ -528,11 +534,11 @@ private fun ColumnScope.SongCard(
                         ) {
                             Text(
                                 when {
-                                    previewing -> "■ Stop preview"
-                                    preparing -> "■ Cancel preparing"
-                                    song.isRemote -> "▶ Hear the recording"
-                                    song.classicId != null -> "▶ Preview guide excerpt"
-                                    else -> "▶ Preview practice loop"
+                                    previewing -> "■ Stop"
+                                    preparing -> "■ Cancel"
+                                    song.isRemote -> "▶ Hear original recording"
+                                    song.classicId != null -> "▶ Preview synth guide (not original)"
+                                    else -> "▶ Preview synth bed (not a song)"
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

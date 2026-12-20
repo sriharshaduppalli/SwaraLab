@@ -117,6 +117,7 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
             AudioFormat.ENCODING_PCM_16BIT,
         )
         if (minBuffer <= 0) return
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         val audioRecord = try {
             AudioRecord(
                 android.media.MediaRecorder.AudioSource.MIC,

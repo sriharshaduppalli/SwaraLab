@@ -4,21 +4,32 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import com.swaralab.domain.audio.TrendingLoops
 import com.swaralab.domain.audio.TrendingSong
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Route-scoped preview; all player, ownership, focus and UI changes run on main. */
+/**
+ * Route-scoped Trending preview via Media3/ExoPlayer.
+ *
+ * MediaPlayer on several OEMs mis-reads 48 kHz stereo PCM WAVs as half-speed
+ * (pitch down an octave) — the Telugu "slow motion" report. ExoPlayer's WAV
+ * extractor keeps rate/channels correct; [setPlaybackSpeed] pins 1x.
+ */
 internal class TrendingPreviewPlayer(
     context: Context,
     private val scope: CoroutineScope,
@@ -26,31 +37,33 @@ internal class TrendingPreviewPlayer(
     private val onError: (String) -> Unit,
 ) {
     private val context = context.applicationContext
-    private val audioManager = requireNotNull(this.context.getSystemService(AudioManager::class.java))
     private val ownership = TrendingPreviewOwnership()
-    private val attributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_MEDIA)
-        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-        .build()
-    private var player: MediaPlayer? = null
+    private var player: ExoPlayer? = null
     private var playerFiles: TrendingPreviewFiles? = null
     private var preparingJob: Job? = null
-    private var focus: AudioFocusRequest? = null
     private var foreground = false
     private var closed = false
     private var receiverRegistered = false
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) stop()
+            if (intent?.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY) stop()
         }
     }
 
     fun attach() {
         if (closed || receiverRegistered) return
+        runCatching {
+            context.cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.startsWith("trending-preview") && file.extension == "wav") {
+                    file.delete()
+                }
+            }
+        }
         ContextCompat.registerReceiver(
             context,
             noisyReceiver,
-            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         receiverRegistered = true
@@ -65,22 +78,21 @@ internal class TrendingPreviewPlayer(
         if (closed || !foreground) return
         val sameSong = ownership.songId == song.id
         stop()
-        if (sameSong) return // Loading and playing both toggle off.
+        if (sameSong) return
         val request = ownership.begin(song.id)
         onState(song.id, true)
         preparingJob = scope.launch {
             try {
                 if (song.isRemote) {
-                    prepare(song, request, song.audioUrl!!, null)
+                    playUri(song, request, song.audioUrl!!, files = null, loop = false)
                 } else {
                     renderTrendingPreview(
                         context.cacheDir,
-                        // Keep the existing excerpt policy, not the full studio render.
                         render = { TrendingLoops.renderPreview(song, it) },
                         validate = TrendingLoops::isPreviewCacheValid,
                     ) { files ->
                         if (isCurrent(request)) {
-                            prepare(song, request, files.ready.absolutePath, files)
+                            playUri(song, request, files.ready.absolutePath, files, loop = true)
                             true
                         } else {
                             false
@@ -99,67 +111,78 @@ internal class TrendingPreviewPlayer(
     private fun isCurrent(request: Long): Boolean =
         !closed && foreground && ownership.owns(request)
 
-    private fun prepare(
+    private fun playUri(
         song: TrendingSong,
         request: Long,
-        source: String,
+        uriOrPath: String,
         files: TrendingPreviewFiles?,
+        loop: Boolean,
     ) {
         if (!isCurrent(request)) return
-        // Never reuse a reset player: queued callbacks from an old request remain harmless.
-        val next = MediaPlayer()
-        player = next
-        playerFiles = files
-        next.setAudioAttributes(attributes)
-        // A fresh player uses normal 1x speed/pitch. Remote recordings play once.
-        next.isLooping = !song.isRemote
-        next.setOnPreparedListener { prepared ->
-            if (isCurrent(request) && player === prepared && ownership.preparing) {
-                try {
-                    if (!requestFocus(request)) {
-                        if (isCurrent(request)) {
-                            stop()
-                            onError("Preview could not get audio focus. Try again when other audio stops.")
+        val start = Runnable {
+            if (!isCurrent(request)) return@Runnable
+            releasePlayerOnly()
+            playerFiles = files
+            val exo = ExoPlayer.Builder(context).build()
+            player = exo
+            exo.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                /* handleAudioFocus = */ true,
+            )
+            exo.setPlaybackSpeed(1f)
+            exo.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            exo.addListener(
+                object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (!isCurrent(request) || player !== exo) return
+                        when (state) {
+                            Player.STATE_READY -> {
+                                if (ownership.preparing) {
+                                    ownership.prepared(request)
+                                    onState(song.id, false)
+                                }
+                                // Pin again after prepare — some extractors reset params.
+                                exo.setPlaybackSpeed(1f)
+                                if (!exo.isPlaying) exo.play()
+                                val startedAt = android.os.SystemClock.elapsedRealtime()
+                                Log.i(
+                                    "TrendingPreview",
+                                    "ready song=${song.id} durationMs=${exo.duration} speed=${exo.playbackParameters.speed}",
+                                )
+                                mainHandler.postDelayed({
+                                    if (player !== exo) return@postDelayed
+                                    val wall = android.os.SystemClock.elapsedRealtime() - startedAt
+                                    val pos = exo.currentPosition
+                                    val ratio = if (wall > 0) pos.toDouble() / wall.toDouble() else -1.0
+                                    Log.i(
+                                        "TrendingPreview",
+                                        "speedCheck song=${song.id} wallMs=$wall posMs=$pos ratio=$ratio (1.0=realtime)",
+                                    )
+                                }, 3_000L)
+                            }
+                            Player.STATE_ENDED -> if (!loop) stop()
                         }
-                    } else if (isCurrent(request) && player === prepared) {
-                        prepared.start()
-                        ownership.prepared(request)
-                        onState(song.id, false)
                     }
-                } catch (_: Exception) {
-                    fail(request, song)
-                }
-            }
-        }
-        next.setOnCompletionListener { completed ->
-            if (isCurrent(request) && player === completed) stop()
-        }
-        next.setOnErrorListener { failed, _, _ ->
-            if (player === failed) fail(request, song)
-            true
-        }
-        next.setDataSource(source)
-        next.prepareAsync() // Local WAV preparation must not block the UI either.
-    }
 
-    private fun requestFocus(request: Long): Boolean {
-        val requested = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            .setAudioAttributes(attributes)
-            .setWillPauseWhenDucked(true)
-            .setOnAudioFocusChangeListener({ change ->
-                if (ownership.owns(request) && (
-                        change == AudioManager.AUDIOFOCUS_LOSS ||
-                            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
-                            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
-                        )
-                ) {
-                    // No automatic restart after interruptions or returning to the route.
-                    stop()
-                }
-            }, Handler(Looper.getMainLooper()))
-            .build()
-        focus = requested
-        return audioManager.requestAudioFocus(requested) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (player === exo) fail(request, song)
+                    }
+                },
+            )
+            val mediaItem = when {
+                files != null -> MediaItem.fromUri(files.ready.toUri())
+                uriOrPath.startsWith("http://") || uriOrPath.startsWith("https://") ->
+                    MediaItem.fromUri(uriOrPath)
+                else -> MediaItem.fromUri(File(uriOrPath).toUri())
+            }
+            exo.setMediaItem(mediaItem)
+            exo.prepare()
+            exo.playWhenReady = true
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) start.run() else mainHandler.post(start)
     }
 
     private fun fail(request: Long, song: TrendingSong) {
@@ -171,22 +194,19 @@ internal class TrendingPreviewPlayer(
         )
     }
 
-    fun stop() {
-        ownership.stop() // Invalidate before cancel/release can dispatch any callbacks.
-        preparingJob?.cancel()
-        preparingJob = null
+    private fun releasePlayerOnly() {
         val old = player
         player = null
-        old?.let {
-            runCatching { it.setOnPreparedListener(null) }
-            runCatching { it.setOnCompletionListener(null) }
-            runCatching { it.setOnErrorListener(null) }
-            runCatching { it.release() }
-        }
+        old?.let { runCatching { it.release() } }
+    }
+
+    fun stop() {
+        ownership.stop()
+        preparingJob?.cancel()
+        preparingJob = null
+        releasePlayerOnly()
         playerFiles?.delete()
         playerFiles = null
-        focus?.let { runCatching { audioManager.abandonAudioFocusRequest(it) } }
-        focus = null
         onState(null, false)
     }
 

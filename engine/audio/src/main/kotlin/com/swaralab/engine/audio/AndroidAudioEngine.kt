@@ -1000,7 +1000,9 @@ class AndroidAudioEngine(
                             ) {
                                 playClick(sampleRate, accent = (sampleCursor / beatSamples) % 4L == 0L)
                             }
-                            val head = OboeMic.playHeadFrames()
+                            // The native playhead only advances while Oboe holds the bed;
+                            // streamed songs leave it pinned at 0.
+                            val head = if (backingInOboe) OboeMic.playHeadFrames() else -1
                             val timelineFrame = if (head >= 0) {
                                 (head.toLong() - read).coerceAtLeast(0L)
                             } else {
@@ -1073,7 +1075,7 @@ class AndroidAudioEngine(
                                 } else {
                                     0L
                                 }
-                                val head = OboeMic.playHeadFrames()
+                                val head = if (backingInOboe) OboeMic.playHeadFrames() else -1
                                 var positionMs = if (head >= 0) {
                                     (head.toLong() * 1000L) / sampleRate
                                 } else {

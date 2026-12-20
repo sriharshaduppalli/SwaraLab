@@ -30,7 +30,7 @@ class TrendingLoopsTest {
             assertTrue("license badge required for ${song.id}", song.license.isNotBlank())
             assertTrue(
                 "duration should be a loop-sized take for ${song.id}",
-                TrendingLoops.durationMs(song) in 8_000L..90_000L,
+                TrendingLoops.durationMs(song) in 8_000L..120_000L,
             )
         }
     }
@@ -112,6 +112,54 @@ class TrendingLoopsTest {
             )
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun teluguPreviewsStayRealtimeNotHalfSpeed() {
+        val dir = File("build/preview-check").also {
+            it.mkdirs()
+            it.listFiles()?.forEach { child -> child.delete() }
+        }
+        val telugu = TrendingLoops.catalog.filter { it.language == "Telugu" }
+        assertTrue("expected bundled Telugu practice/guide songs", telugu.size >= 3)
+        telugu.forEach { song ->
+            val out = File(dir, "${song.id}.wav")
+            assertTrue("preview should render for ${song.id}", TrendingLoops.renderPreview(song, out))
+            assertTrue("preview must validate for ${song.id}", TrendingLoops.isPreviewCacheValid(out))
+            val bytes = out.readBytes()
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(
+                "preview sample rate must be 44.1 kHz for ${song.id}",
+                TrendingLoops.PREVIEW_SAMPLE_RATE,
+                bb.getInt(24),
+            )
+            assertEquals("preview must be mono for ${song.id}", 1, bb.getShort(22).toInt())
+            assertEquals(
+                "byte rate must match mono PCM16 for ${song.id}",
+                TrendingLoops.PREVIEW_SAMPLE_RATE * 2,
+                bb.getInt(28),
+            )
+            val dataBytes = bb.getInt(40)
+            val durationMs = (dataBytes * 1000L) / (TrendingLoops.PREVIEW_SAMPLE_RATE.toLong() * 2L)
+            // Half-speed bug would make wall-clock twice the PCM duration; we assert
+            // PCM duration itself matches the song tempo (within a beat).
+            val expectedMs = if (song.classicId != null) {
+                val classic = TrendingLoops.classicById(song.classicId!!)!!
+                val beats = minOf(TrendingLoops.classicTotalBeats(classic), TrendingLoops.PREVIEW_MAX_BEATS)
+                (beats * 60_000.0 / song.tempoBpm).toLong()
+            } else {
+                TrendingLoops.durationMs(song)
+            }
+            assertTrue(
+                "PCM duration must match tempo for ${song.id}: got=${durationMs}ms expected≈${expectedMs}ms",
+                kotlin.math.abs(durationMs - expectedMs) < 800L,
+            )
+            assertTrue(
+                "duration must be song-length, not a short sting, for ${song.id}: ${durationMs}ms",
+                durationMs >= 30_000L,
+            )
+            println("TELUGU_PREVIEW ${song.id} ${durationMs}ms ${out.absolutePath}")
         }
     }
 
