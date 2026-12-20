@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a crash, audio/video glitch, or broken flow in SwaraLab
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe what went wrong vs. what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Start -> Import song
+        2. Tap Sing...
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Phone model and Android version
+      placeholder: e.g. Pixel 7a, Android 15 (headset / Bluetooth / phone mic)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version or commit
+      placeholder: e.g. 0.1.57 (58)

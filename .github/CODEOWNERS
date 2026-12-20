@@ -1,0 +1,19 @@
+# Default owner for everything in the repository
+* @sriharshaduppalli
+
+# Build, CI/CD, and release automation
+/.github/ @sriharshaduppalli
+/build.gradle.kts @sriharshaduppalli
+/settings.gradle.kts @sriharshaduppalli
+/gradle/ @sriharshaduppalli
+/version.properties @sriharshaduppalli
+
+# Centralized configuration and security-sensitive boundaries
+/core/domain/src/main/kotlin/com/swaralab/domain/config/ @sriharshaduppalli
+/core/domain/src/main/kotlin/com/swaralab/domain/layout/ @sriharshaduppalli
+/core/session/src/main/kotlin/com/swaralab/session/SessionInvitePack.kt @sriharshaduppalli
+/engine/audio/src/main/cpp/ @sriharshaduppalli
+
+# Live manifests fetched directly by installed apps
+/docs/trending.json @sriharshaduppalli
+/docs/gurus.json @sriharshaduppalli

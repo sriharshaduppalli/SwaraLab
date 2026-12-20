@@ -5,11 +5,23 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   bundle:
     name: Build release bundle
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     env:
       KEYSTORE_BASE64: ${{ secrets.SWARALAB_KEYSTORE_BASE64 }}
     steps:
@@ -22,7 +34,8 @@ jobs:
         with:
           distribution: temurin
           java-version-file: .java-version
-          cache: gradle
+
+      - uses: gradle/actions/setup-gradle@v6
 
       # version.properties is the single source of the release version.
       # The tag must name the same version so bundles and tags never drift.
@@ -34,12 +47,16 @@ jobs:
             exit 1
           fi
 
+      - name: Run verification gates
+        run: ./gradlew checkHardcodedConfig test :app:lintRelease --console=plain
+
       # Signing is optional: add the SWARALAB_* repository secrets to get a
       # Play-ready signed bundle; without them CI builds an unsigned bundle.
       - name: Restore upload keystore
         if: env.KEYSTORE_BASE64 != ''
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          install -m 600 /dev/null "$RUNNER_TEMP/upload.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
           echo "SWARALAB_KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
 
       - name: Build release bundle
@@ -49,18 +66,44 @@ jobs:
           SWARALAB_KEY_PASSWORD: ${{ secrets.SWARALAB_KEY_PASSWORD }}
         run: ./gradlew :app:bundleRelease --console=plain
 
-      - name: Unit tests
-        run: ./gradlew test --console=plain
+      - name: Verify bundle signature
+        if: env.KEYSTORE_BASE64 != ''
+        run: |
+          for aab in releases/*.aab; do
+            jarsigner -verify "$aab"
+          done
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"
+
+      - name: Generate SHA-256 checksums
+        run: |
+          (
+            cd releases
+            sha256sum *.aab > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: releases/*.aab
 
       - name: Upload bundle artifact
         uses: actions/upload-artifact@v7
         with:
           name: SwaraLab-release-bundle
-          path: releases/*.aab
+          path: |
+            releases/*.aab
+            releases/SHA256SUMS.txt
           if-no-files-found: error
 
       - name: Attach bundle to GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          files: releases/*.aab
+          files: |
+            releases/*.aab
+            releases/SHA256SUMS.txt
           draft: true
+          generate_release_notes: true

@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement for recording, practice, mixing, or sharing
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Singer workflow or problem
+      description: What are you trying to do on the phone today, and where does it get in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed improvement
+    validations:
+      required: true

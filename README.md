@@ -1,5 +1,9 @@
 # SwaraLab
 
+[![CI](https://github.com/sriharshaduppalli/SwaraLab/actions/workflows/build.yml/badge.svg)](https://github.com/sriharshaduppalli/SwaraLab/actions/workflows/build.yml)
+[![CodeQL](https://github.com/sriharshaduppalli/SwaraLab/actions/workflows/codeql.yml/badge.svg)](https://github.com/sriharshaduppalli/SwaraLab/actions/workflows/codeql.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 SwaraLab is an open-source Android studio for singers. Record a dry vocal on this phone, keep every take, then Mix & Save a file you can send through the system share sheet.
 
 The app is Apache-2.0. It does not ship a catalog of commercial songs. Imported tracks stay in the session only after the singer confirms they can use them. There is no feed and no cloud locker.
@@ -11,7 +15,7 @@ Open this folder in Android Studio. The application id is `com.swaralab.app`, mi
 From a terminal, with `JAVA_HOME` pointed at JDK 17 or newer and the Android SDK installed:
 
 ```bash
-./gradlew :core:domain:test :core:session:test :engine:render:testDebugUnitTest :app:assembleDebug
+./gradlew checkHardcodedConfig test :app:lintDebug :app:assembleDebug
 ```
 
 On Windows that is `gradlew.bat` with the same tasks.
@@ -28,7 +32,7 @@ A signed Play bundle:
 ./gradlew :app:bundleRelease
 ```
 
-The AAB is copied to `releases/` (that folder is not committed). Version code and name increment in the ignored `version.properties` file on each `bundleRelease`.
+The AAB is copied to `releases/` (that folder is not committed). Local `bundleRelease` builds increment the tracked `version.properties` file; CI reads `version.properties` as committed and verifies that `v*` release tags match `versionName`.
 
 ## How a singer moves
 
@@ -61,4 +65,4 @@ An unfinished take can come back as a draft. Storage lives under Singer → On t
 
 ## More
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for folders, ports, threads, and what the app refuses. See [PRIVACY.md](PRIVACY.md) for what stays on the phone.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for toolchain pins, local verification gates, and manifest rules, [SECURITY.md](SECURITY.md) for vulnerability reporting, and the published [Privacy Policy](https://sriharshaduppalli.github.io/SwaraLab/privacy/) for what stays on the phone.

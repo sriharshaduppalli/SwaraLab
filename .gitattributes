@@ -1,0 +1,27 @@
+* text=auto eol=lf
+
+# Windows scripts keep CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Shell and Gradle wrapper must stay LF
+gradlew text eol=lf
+*.sh text eol=lf
+
+# Binary assets and archives
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.mp4 binary
+*.mp3 binary
+*.wav binary
+*.ogg binary
+*.m4a binary
+*.jar binary
+*.aab binary
+*.apk binary
+*.zip binary
+*.jks binary
+*.keystore binary

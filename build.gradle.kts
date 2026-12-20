@@ -18,6 +18,7 @@ val javaVersion: JavaVersion = JavaVersion.toVersion(javaRelease)
 val compileSdkLevel = libs.versions.compileSdk.get().toInt()
 val minSdkLevel = libs.versions.minSdk.get().toInt()
 val targetSdkLevel = libs.versions.targetSdk.get().toInt()
+val pinnedNdkVersion: String = libs.versions.ndk.get()
 
 // Keeps configuration in the shared files under core/domain/.../config and
 // .../layout. Each rule: what must not appear, and the only file allowed to hold it.
@@ -80,6 +81,7 @@ subprojects {
     plugins.withId("com.android.application") {
         extensions.configure<com.android.build.api.dsl.ApplicationExtension> {
             compileSdk = compileSdkLevel
+            ndkVersion = pinnedNdkVersion
             defaultConfig {
                 minSdk = minSdkLevel
                 targetSdk = targetSdkLevel
@@ -88,17 +90,31 @@ subprojects {
                 sourceCompatibility = javaVersion
                 targetCompatibility = javaVersion
             }
+            lint {
+                abortOnError = true
+                checkDependencies = true
+                htmlReport = true
+                xmlReport = true
+                sarifReport = true
+            }
         }
     }
     plugins.withId("com.android.library") {
         extensions.configure<com.android.build.api.dsl.LibraryExtension> {
             compileSdk = compileSdkLevel
+            ndkVersion = pinnedNdkVersion
             defaultConfig {
                 minSdk = minSdkLevel
             }
             compileOptions {
                 sourceCompatibility = javaVersion
                 targetCompatibility = javaVersion
+            }
+            lint {
+                abortOnError = true
+                htmlReport = true
+                xmlReport = true
+                sarifReport = true
             }
         }
     }

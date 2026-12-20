@@ -4,9 +4,41 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+      day: monday
+    open-pull-requests-limit: 6
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      kotlin-and-kotlinx:
+        patterns:
+          - "org.jetbrains.kotlin*"
+          - "org.jetbrains.kotlinx*"
+      compose-and-androidx-ui:
+        patterns:
+          - "androidx.compose*"
+          - "androidx.activity*"
+          - "androidx.lifecycle*"
+          - "androidx.navigation*"
+          - "androidx.core*"
+      media-and-camera:
+        patterns:
+          - "androidx.camera*"
+          - "androidx.media3*"
+          - "com.google.oboe*"
+      testing:
+        patterns:
+          - "junit*"
+          - "androidx.test*"
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: monday
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

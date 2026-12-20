@@ -1,0 +1,82 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: python
+            build-mode: none
+          - language: java-kotlin
+            build-mode: manual
+          - language: c-cpp
+            build-mode: manual
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate Gradle wrapper
+        if: matrix.build-mode == 'manual'
+        uses: gradle/actions/wrapper-validation@v6
+
+      - name: Set up JDK
+        if: matrix.build-mode == 'manual'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version-file: .java-version
+
+      - name: Set up Gradle
+        if: matrix.build-mode == 'manual'
+        uses: gradle/actions/setup-gradle@v6
+
+      # Pre-warm Android SDK/NDK/CMake before CodeQL attaches its build tracer
+      # so C/C++ and Kotlin tracing only observe actual compiler invocations.
+      - name: Prepare Android native toolchain
+        if: matrix.language == 'c-cpp'
+        run: ./gradlew :engine:audio:externalNativeBuildCleanDebug --no-daemon --console=plain
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      - name: Compile Kotlin and Java sources
+        if: matrix.language == 'java-kotlin'
+        run: ./gradlew :app:compileDebugSources testClasses -Dorg.gradle.caching=false --rerun-tasks --no-daemon --console=plain
+
+      - name: Compile native Oboe C++ bridge
+        if: matrix.language == 'c-cpp'
+        run: ./gradlew :engine:audio:externalNativeBuildDebug -Dorg.gradle.caching=false --rerun-tasks --no-daemon --console=plain
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
