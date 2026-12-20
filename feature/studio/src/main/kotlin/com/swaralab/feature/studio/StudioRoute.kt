@@ -65,6 +65,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -205,6 +206,7 @@ fun StudioRoute(
     updateLyrics: UpdateLyrics,
     addVoicePart: AddVoicePart,
     commitRecordedTake: CommitRecordedTake,
+    modifier: Modifier = Modifier,
     saveTake: SaveTake = SaveTake(commitRecordedTake),
     deleteRecordedClip: DeleteRecordedClip,
     importBackingTrack: ImportBackingTrack,
@@ -232,10 +234,9 @@ fun StudioRoute(
     initialSing: String = "",
     initialLyricTextScale: Float = 1f,
     onLyricTextScale: (Float) -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var lyricTextScale by rememberSaveable { mutableStateOf(initialLyricTextScale) }
+    var lyricTextScale by rememberSaveable { mutableFloatStateOf(initialLyricTextScale) }
     val viewModel: StudioViewModel = viewModel(
         factory = StudioViewModel.factory(
             sessionId = sessionId,

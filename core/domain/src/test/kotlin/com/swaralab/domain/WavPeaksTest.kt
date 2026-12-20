@@ -5,13 +5,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class WavPeaksTest {
     @Test
     fun loudThenQuietShowsInThePicture() {
-        val file = File.createTempFile("swara-peaks", ".wav")
+        val file = Files.createTempFile("swara-peaks", ".wav").toFile()
         writeMonoWav(file, shortArrayOf(30_000, 30_000, 200, 200, 200, 200))
         val peaks = WavPeaks.fromFile(file, buckets = 2)
         file.delete()

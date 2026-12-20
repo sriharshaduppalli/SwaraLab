@@ -5,7 +5,6 @@ import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.os.Build
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -94,9 +93,7 @@ internal object BackingPcm {
         var sourceRate = format.intOr(MediaFormat.KEY_SAMPLE_RATE, targetRate)
         var channels = format.intOr(MediaFormat.KEY_CHANNEL_COUNT, 1).coerceAtLeast(1)
         var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-        }
+        format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
         val codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
         codec.start()
@@ -139,7 +136,7 @@ internal object BackingPcm {
                     val outFormat = codec.outputFormat
                     sourceRate = outFormat.intOr(MediaFormat.KEY_SAMPLE_RATE, sourceRate)
                     channels = outFormat.intOr(MediaFormat.KEY_CHANNEL_COUNT, channels).coerceAtLeast(1)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                    if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                         pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
                     }
                 }

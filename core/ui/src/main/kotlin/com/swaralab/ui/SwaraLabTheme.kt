@@ -60,6 +60,7 @@ import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -825,7 +826,7 @@ fun Modifier.studioAtmosphere(
     val goldWash = SwaraColors.GoldWash
     val glow = SwaraColors.Glow
     val roseWash = SwaraColors.RoseWash
-    val resources = LocalContext.current.resources
+    val resources = LocalResources.current
     val mark = remember { ImageBitmap.imageResource(resources, R.drawable.swaralab_mark) }
     val infinite = rememberInfiniteTransition(label = "booth-air")
     val drift by infinite.animateFloat(

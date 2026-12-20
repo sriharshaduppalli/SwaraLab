@@ -28,9 +28,9 @@ fun EffectsPanel(
     onVoiceGainChange: (Float) -> Unit,
     trackGain: Float,
     onTrackGainChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
     headphoneFx: Boolean = false,
     onHeadphoneFxChange: (Boolean) -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     Column(modifier.padding(16.dp)) {
         Row(

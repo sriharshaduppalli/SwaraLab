@@ -98,6 +98,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -243,11 +244,12 @@ class AccountViewModel(
     fun importInvite(copyToFile: (File) -> Boolean, onOpened: (String) -> Unit) {
         viewModelScope.launch {
             val imported = withContext(Dispatchers.IO) {
-                val temp = File.createTempFile("swaralab-invite", ".zip")
-                val copied = copyToFile(temp)
-                val document = if (copied) invitePack.importZip(temp) else null
-                temp.delete()
-                document
+                val temp = Files.createTempFile("swaralab-invite", ".zip").toFile()
+                try {
+                    if (copyToFile(temp)) invitePack.importZip(temp) else null
+                } finally {
+                    temp.delete()
+                }
             }
             if (imported != null) {
                 statusState.value = "Invite · ${imported.title}"
@@ -384,6 +386,7 @@ fun AccountRoute(
     invitePack: InvitePack,
     projectsDir: File,
     onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
     onListen: (String) -> Unit = {},
     onStorage: () -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
@@ -394,7 +397,6 @@ fun AccountRoute(
     onAppLanguage: (AppLanguage) -> Unit,
     themeId: SwaraThemeId,
     onTheme: (SwaraThemeId) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val viewModel: AccountViewModel = viewModel(
         factory = AccountViewModel.factory(

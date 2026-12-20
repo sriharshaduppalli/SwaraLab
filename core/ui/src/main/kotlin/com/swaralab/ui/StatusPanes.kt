@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -125,7 +126,7 @@ private fun StatusPane(
         Box(
             Modifier
                 .size(132.dp)
-                .offset(y = lift.dp),
+                .offset { IntOffset(0, lift.dp.roundToPx()) },
             contentAlignment = Alignment.Center,
         ) {
             Canvas(Modifier.size(132.dp)) {

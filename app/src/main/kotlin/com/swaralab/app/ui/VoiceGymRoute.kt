@@ -39,6 +39,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -294,18 +298,18 @@ private val SWARA_STEPS = listOf("Sa", "Re", "Ga", "Ma", "Pa")
 @Composable
 fun VoiceGymRoute(
     onBack: () -> Unit,
+    modifier: Modifier = Modifier,
     onBookClass: () -> Unit = {},
     gymProgress: FileGymProgress? = null,
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val copy = LocalAppCopy.current
     var exercise by rememberSaveable { mutableStateOf(GymExercise.TUNE_SA) }
-    var tonicHz by rememberSaveable { mutableStateOf(261.626) }
+    var tonicHz by rememberSaveable { mutableDoubleStateOf(261.626) }
     var droneOn by remember { mutableStateOf(false) }
     var metronomeOn by remember { mutableStateOf(false) }
-    var metronomeStartMs by remember { mutableStateOf(0L) }
+    var metronomeStartMs by remember { mutableLongStateOf(0L) }
     var micGranted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -329,20 +333,20 @@ fun VoiceGymRoute(
     }
     var sargamStep by remember { mutableStateOf<VoiceGym.SargamStep?>(null) }
     val sustainTracker = remember(exercise, tonicHz) { VoiceGym.SustainTracker() }
-    var sustainLongest by remember { mutableStateOf(0L) }
+    var sustainLongest by remember { mutableLongStateOf(0L) }
     var sustainLogged by remember { mutableStateOf(false) }
     var beatJudge by remember {
         mutableStateOf(VoiceGym.BeatJudge(periodMs = 750L, startMs = 0L))
     }
     var beatVerdict by remember { mutableStateOf<VoiceGym.BeatVerdict?>(null) }
-    var beatAccuracy by remember { mutableStateOf(0f) }
-    var beatOnsets by remember { mutableStateOf(0) }
+    var beatAccuracy by remember { mutableFloatStateOf(0f) }
+    var beatOnsets by remember { mutableIntStateOf(0) }
     var quickFireRunning by remember { mutableStateOf(false) }
     var quickFireFinished by remember { mutableStateOf(false) }
-    var quickFireRemainingMs by remember { mutableStateOf(60_000L) }
-    var quickFireDeadlineMs by remember { mutableStateOf(0L) }
-    var quickFireScore by remember { mutableStateOf(0) }
-    var quickFireStreak by remember { mutableStateOf(0) }
+    var quickFireRemainingMs by remember { mutableLongStateOf(60_000L) }
+    var quickFireDeadlineMs by remember { mutableLongStateOf(0L) }
+    var quickFireScore by remember { mutableIntStateOf(0) }
+    var quickFireStreak by remember { mutableIntStateOf(0) }
     var quickFireTarget by remember { mutableStateOf<Double?>(null) }
     val quickFireCoach = remember(exercise, tonicHz) {
         VoiceGym.QuickFireCoach(VoiceGym.sargamTargets(tonicHz) + listOf(tonicHz * 2.0))
@@ -351,14 +355,14 @@ fun VoiceGymRoute(
         VoiceGym.SlideCoach(lowHz = tonicHz, highHz = tonicHz * 1.5)
     }
     var slideStep by remember { mutableStateOf<VoiceGym.SlideStep?>(null) }
-    var breathStart by remember { mutableStateOf(-1L) }
-    var breathNow by remember { mutableStateOf(0L) }
+    var breathStart by remember { mutableLongStateOf(-1L) }
+    var breathNow by remember { mutableLongStateOf(0L) }
     var breathDone by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(true) }
-    var attemptStartedAt by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+    var attemptStartedAt by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var tuneSaLogged by remember { mutableStateOf(false) }
     var sargamLogged by remember { mutableStateOf(false) }
-    var lastSlideReps by remember { mutableStateOf(0) }
+    var lastSlideReps by remember { mutableIntStateOf(0) }
 
     val mic = remember { MicMeter { sample -> lastSample = sample } }
     val players = remember { LoopPlayer() }

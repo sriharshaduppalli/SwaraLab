@@ -718,9 +718,7 @@ class WavMixRenderEngine(
                 1
             }
             var pcmEncoding = android.media.AudioFormat.ENCODING_PCM_16BIT
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                format.setInteger(MediaFormat.KEY_PCM_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
-            }
+            format.setInteger(MediaFormat.KEY_PCM_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
 
             val codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
@@ -778,9 +776,7 @@ class WavMixRenderEngine(
                         if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
                         }
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
-                            outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)
-                        ) {
+                        if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                             pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
                     }

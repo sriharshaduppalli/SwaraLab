@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -48,7 +49,7 @@ class LyricSyncTest {
 
     @Test
     fun stableToneScoresAboveSixty() {
-        val file = File.createTempFile("score", ".wav")
+        val file = Files.createTempFile("score", ".wav").toFile()
         writeSineWav(file, hz = 220.0, seconds = 0.6)
         val score = PitchScorer.score(file)
         file.delete()
@@ -57,7 +58,7 @@ class LyricSyncTest {
 
     @Test
     fun detailedScoreBreaksOutPitchTimingAndSections() {
-        val file = File.createTempFile("score-detail", ".wav")
+        val file = Files.createTempFile("score-detail", ".wav").toFile()
         writeSineWav(file, hz = 220.0, seconds = 0.8)
         val detailed = PitchScorer.detailed(file)
         file.delete()
@@ -77,7 +78,7 @@ class LyricSyncTest {
 
     @Test
     fun wavPcmReadsMono() {
-        val file = File.createTempFile("pcm", ".wav")
+        val file = Files.createTempFile("pcm", ".wav").toFile()
         writeSineWav(file, hz = 440.0, seconds = 0.1)
         val pcm = WavPcm.readMono(file)
         file.delete()

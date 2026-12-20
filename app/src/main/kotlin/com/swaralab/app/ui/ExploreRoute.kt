@@ -23,10 +23,10 @@ import com.swaralab.ui.SwaraColors
 fun ExploreRoute(
     startSession: StartSession,
     onOpen: (String, String) -> Unit,
+    modifier: Modifier = Modifier,
     onImport: () -> Unit = {},
     onVoiceGym: () -> Unit = {},
     onBookClass: () -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val viewModel: StartViewModel = viewModel(factory = StartViewModel.factory(startSession))
     val copy = LocalAppCopy.current

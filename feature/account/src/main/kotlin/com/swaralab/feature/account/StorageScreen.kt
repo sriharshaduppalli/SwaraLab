@@ -33,6 +33,7 @@ import java.io.IOException
 fun StorageScreen(
     totalUsedMb: Long,
     recordings: List<SessionSummary>,
+    modifier: Modifier = Modifier,
     notice: String? = null,
     onDismissNotice: () -> Unit = {},
     onBackup: () -> Unit = {},
@@ -40,7 +41,6 @@ fun StorageScreen(
     onDelete: (String) -> Unit,
     onClearCache: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier,
     busy: Boolean = false,
 ) {
     val copy = LocalAppCopy.current

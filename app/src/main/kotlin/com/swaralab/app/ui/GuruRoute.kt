@@ -3,6 +3,7 @@ package com.swaralab.app.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,11 +47,11 @@ import com.swaralab.ui.SwaraColors
 @Composable
 fun GuruRoute(
     onBack: () -> Unit,
+    modifier: Modifier = Modifier,
     title: String = "Book a Class",
     heroBody: String = "Go further with a real teacher. 1-on-1 online classes with experienced singers — booked and paid directly with the teacher. SwaraLab takes no commission.",
     showBack: Boolean = true,
     onOpenVoiceGym: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var gurus by remember { mutableStateOf(GuruFeed.cached(context)) }
@@ -68,18 +69,14 @@ fun GuruRoute(
     }
 
     fun joinWaitlist() {
-        val email = notifyEmail ?: return
+        val address = notifyEmail ?: return
+        val mailto = "mailto:$address?subject=" +
+            Uri.encode("SwaraLab mentors — please notify me") +
+            "&body=" +
+            Uri.encode("Hi SwaraLab team, please let me know when singing teachers are available for 1-on-1 classes.")
         runCatching {
             context.startActivity(
-                Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse(
-                        "mailto:$email?subject=" +
-                            Uri.encode("SwaraLab mentors — please notify me") +
-                            "&body=" +
-                            Uri.encode("Hi SwaraLab team, please let me know when singing teachers are available for 1-on-1 classes."),
-                    ),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                Intent(Intent.ACTION_SENDTO, mailto.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }.onFailure { note = "Could not open an email app on this phone." }
     }
@@ -92,7 +89,7 @@ fun GuruRoute(
             val opened = runCatching {
                 val action = if (target.startsWith("mailto:")) Intent.ACTION_SENDTO else Intent.ACTION_VIEW
                 context.startActivity(
-                    Intent(action, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    Intent(action, target.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }.isSuccess
             if (opened) return

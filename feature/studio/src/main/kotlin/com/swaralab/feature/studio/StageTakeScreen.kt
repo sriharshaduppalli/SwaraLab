@@ -107,6 +107,7 @@ fun StageTakeScreen(
     highlight: LyricHighlight,
     voiceGain: Float,
     trackGain: Float,
+    modifier: Modifier = Modifier,
     currentEffect: LiveMonitorEffect = LiveMonitorEffect.None,
     durationMs: Long,
     error: AudioEngineError?,
@@ -143,7 +144,6 @@ fun StageTakeScreen(
     onPlaybackRate: (Float) -> Unit = {},
     headphoneFx: Boolean = false,
     onHeadphoneFxChange: (Boolean) -> Unit = {},
-    modifier: Modifier = Modifier,
     videoSlot: (@Composable () -> Unit)? = null,
 ) {
     when (state) {

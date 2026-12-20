@@ -160,12 +160,12 @@ private fun SessionKind.label(): String = when (this) {
 fun LibraryRoute(
     listSessions: ListSessions,
     deleteSession: DeleteSession,
+    modifier: Modifier = Modifier,
     renameSession: RenameSession? = null,
     onOpen: (String) -> Unit,
     onListen: (String) -> Unit = {},
     onImport: (() -> Unit)? = null,
     onOpenNew: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val viewModel: LibraryViewModel = viewModel(
         factory = LibraryViewModel.factory(listSessions, deleteSession, renameSession),

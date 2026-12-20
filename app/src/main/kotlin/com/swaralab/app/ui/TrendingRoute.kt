@@ -29,6 +29,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,10 +83,10 @@ fun TrendingRoute(
     render: RenderEngine,
     projectsDir: File,
     onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
     favoriteIds: () -> Set<String> = { emptySet() },
     onToggleFavorite: (String) -> Unit = {},
     isActive: Boolean = true,
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val copy = LocalAppCopy.current
@@ -93,7 +94,7 @@ fun TrendingRoute(
     var progress by remember { mutableFloatStateOf(-1f) }
     var note by remember { mutableStateOf<String?>(null) }
     var languageFilter by remember { mutableStateOf("All") }
-    var feedVersion by remember { mutableStateOf(0) }
+    var feedVersion by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
     var previewId by remember { mutableStateOf<String?>(null) }
     var preparingPreviewId by remember { mutableStateOf<String?>(null) }

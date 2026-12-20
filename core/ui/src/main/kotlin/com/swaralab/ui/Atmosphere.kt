@@ -233,8 +233,8 @@ fun AnimatedMusicBackground(
 
 @Composable
 fun SoftGlowOrb(
-    color: Color = SwaraColors.Teal,
     modifier: Modifier = Modifier,
+    color: Color = SwaraColors.Teal,
     size: Dp = 280.dp,
 ) {
     Box(
@@ -255,9 +255,9 @@ fun SoftGlowOrb(
 
 @Composable
 fun BoothCanvas(
+    modifier: Modifier = Modifier,
     intensity: Float = 0.6f,
     orbs: Boolean = true,
-    modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(modifier.fillMaxSize()) {
@@ -473,7 +473,7 @@ fun BoothShimmer(modifier: Modifier = Modifier) {
     )
 }
 
-fun Modifier.stageGlow(voiceLevel: Float): Modifier = composed {
+fun Modifier.stageGlow(voiceLevel: Float): Modifier = run {
     val paper = SwaraColors.Paper
     val teal = SwaraColors.Teal
     val gold = SwaraColors.Gold

@@ -176,8 +176,8 @@ fun ImportRoute(
     takeCatalog: TakeCatalog?,
     onTrackReady: (sessionId: String) -> Unit,
     onBack: () -> Unit,
-    analytics: Analytics = NoOpAnalytics,
     modifier: Modifier = Modifier,
+    analytics: Analytics = NoOpAnalytics,
 ) {
     val context = LocalContext.current
     val copy = LocalAppCopy.current

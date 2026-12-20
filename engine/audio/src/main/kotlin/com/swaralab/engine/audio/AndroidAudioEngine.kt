@@ -162,8 +162,6 @@ class AndroidAudioEngine(
     private var focusRequest: AudioFocusRequest? = null
     private var playbackVolume = 1f
 
-    private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
-
     private fun gainFocus(playbackRequest: PlaybackRequests.Request): Boolean {
         val manager = audioManager ?: return true
         if (focusHeld) return true
@@ -182,42 +180,26 @@ class AndroidAudioEngine(
                 }
             }
         }
-        focusListener = listener
-        focusHeld = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                )
-                .setOnAudioFocusChangeListener(listener)
-                .build()
-            focusRequest = request
-            manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        } else {
-            @Suppress("DEPRECATION")
-            manager.requestAudioFocus(
-                listener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        }
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            .setOnAudioFocusChangeListener(listener)
+            .build()
+        focusRequest = request
+        focusHeld = manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         return focusHeld
     }
 
     private fun abandonFocus() {
         val manager = audioManager
         if (manager != null) runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                focusRequest?.let { manager.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                focusListener?.let { manager.abandonAudioFocus(it) }
-            }
+            focusRequest?.let { manager.abandonAudioFocusRequest(it) }
         }
         focusRequest = null
-        focusListener = null
         focusHeld = false
         pausedForFocusLoss = false
     }
@@ -634,13 +616,11 @@ class AndroidAudioEngine(
             player.setDataSource(file.absolutePath)
             player.isLooping = request?.loopBacking == true
             awaitPrepared(player)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val pitch = Math.pow(2.0, (request?.keyShiftSemitones ?: 0) / 12.0).toFloat()
-                val speed = (request?.playbackRate ?: 1f).coerceIn(0.5f, 1.5f)
-                // Identity PlaybackParams engages Sonic DSP and stutters on some OEMs.
-                if (pitch != 1f || speed != 1f) {
-                    player.playbackParams = player.playbackParams.setPitch(pitch).setSpeed(speed)
-                }
+            val pitch = Math.pow(2.0, (request?.keyShiftSemitones ?: 0) / 12.0).toFloat()
+            val speed = (request?.playbackRate ?: 1f).coerceIn(0.5f, 1.5f)
+            // Identity PlaybackParams engages Sonic DSP and stutters on some OEMs.
+            if (pitch != 1f || speed != 1f) {
+                player.playbackParams = player.playbackParams.setPitch(pitch).setSpeed(speed)
             }
             val punch = request?.punchStartMs ?: 0L
             val preRoll = if (punch > 0L) (request?.preRollMs ?: 0L).coerceAtLeast(0L) else 0L

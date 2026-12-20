@@ -32,6 +32,7 @@ object AudioRouteDetector {
                 AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
                 AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
                 -> bluetooth = true
+                else -> Unit
             }
         }
         return when {

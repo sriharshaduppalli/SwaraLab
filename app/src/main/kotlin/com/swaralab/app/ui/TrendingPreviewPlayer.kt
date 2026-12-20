@@ -164,6 +164,7 @@ internal class TrendingPreviewPlayer(
                                 }, 3_000L)
                             }
                             Player.STATE_ENDED -> if (!loop) stop()
+                            else -> Unit
                         }
                     }
 

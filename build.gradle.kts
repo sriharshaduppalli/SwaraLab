@@ -96,6 +96,8 @@ subprojects {
                 htmlReport = true
                 xmlReport = true
                 sarifReport = true
+                // Dependabot owns version currency (grouped PRs); lint would only duplicate it.
+                disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion")
             }
         }
     }
@@ -115,6 +117,8 @@ subprojects {
                 htmlReport = true
                 xmlReport = true
                 sarifReport = true
+                // Dependabot owns version currency (grouped PRs); lint would only duplicate it.
+                disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion")
             }
         }
     }

@@ -221,10 +221,10 @@ fun ListenRoute(
     loadSession: LoadSession,
     takeCatalog: TakeCatalog?,
     playback: PlaybackManager,
+    modifier: Modifier = Modifier,
     analytics: Analytics = NoOpAnalytics,
     onBack: () -> Unit,
     onMix: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val viewModel: ListenViewModel = viewModel(
         factory = ListenViewModel.factory(sessionId, projectsDir, loadSession, takeCatalog, playback, analytics),

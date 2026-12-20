@@ -195,6 +195,7 @@ fun HomeRoute(
     listSessions: ListSessions,
     appSettings: FileAppSettings,
     onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
     onImport: () -> Unit = {},
     onListen: (String) -> Unit = {},
     analytics: Analytics = NoOpAnalytics,
@@ -202,7 +203,6 @@ fun HomeRoute(
     onTrending: () -> Unit = {},
     onOpenLibrary: () -> Unit = {},
     gymStreak: () -> Int = { 0 },
-    modifier: Modifier = Modifier,
 ) {
     val viewModel: HomeViewModel = viewModel(
         factory = HomeViewModel.factory(startSession, listSessions, appSettings, analytics),

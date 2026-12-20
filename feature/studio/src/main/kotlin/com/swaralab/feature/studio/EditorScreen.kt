@@ -77,11 +77,11 @@ internal fun TimelineOverview(
     takes: List<RecordedTakeUi>,
     durationMs: Long,
     positionMs: Long,
+    modifier: Modifier = Modifier,
     punchStartMs: Long = 0L,
     punchEndMs: Long = 0L,
     onSeek: (Long) -> Unit = {},
     onMoveClip: (String, Long) -> Unit = { _, _ -> },
-    modifier: Modifier = Modifier,
 ) {
     val span = durationMs.toFloat().coerceAtLeast(1f)
     var pendingStarts by remember(takes) { mutableStateOf<Map<String, Long>>(emptyMap()) }

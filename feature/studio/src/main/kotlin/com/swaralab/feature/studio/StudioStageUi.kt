@@ -62,6 +62,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -477,8 +479,8 @@ internal fun WarmupScaleCoachCard(
     onEnableDrone: () -> Unit,
     onToggleDrone: (String) -> Unit,
 ) {
-    var selectedIdx by remember { mutableStateOf(0) }
-    var calmPitchHz by remember { mutableStateOf(0f) }
+    var selectedIdx by remember { mutableIntStateOf(0) }
+    var calmPitchHz by remember { mutableFloatStateOf(0f) }
     val scale = remember(keyName, scaleMode) { MusicalKeys.scaleForKey(keyName, scaleMode) }
     val target = scale.getOrElse(selectedIdx.coerceIn(0, scale.lastIndex)) { scale.first() }
 
@@ -604,8 +606,8 @@ internal fun StageLightsPane(
     audioStateFlow: StateFlow<AudioEngineState>,
     onSelectLine: (Int) -> Unit,
     onSelectTarget: (PublishTarget) -> Unit,
-    highlight: LyricHighlight = LyricHighlight(),
     modifier: Modifier = Modifier,
+    highlight: LyricHighlight = LyricHighlight(),
 ) {
     Column(
         modifier
@@ -643,8 +645,8 @@ internal fun LyricStagePane(
     lines: List<LyricLine>,
     activeLine: Int,
     onSelectLine: (Int) -> Unit,
-    highlight: LyricHighlight = LyricHighlight(),
     modifier: Modifier = Modifier,
+    highlight: LyricHighlight = LyricHighlight(),
 ) {
     val previous = lines.getOrNull(activeLine - 1)
     val current = lines.getOrNull(activeLine)
@@ -843,8 +845,8 @@ internal fun VerticalVideoStageCard(
     audioStateFlow: StateFlow<AudioEngineState>,
     cameraController: SingerCameraController,
     onSelectTarget: (PublishTarget) -> Unit,
-    expanded: Boolean = false,
     modifier: Modifier = Modifier,
+    expanded: Boolean = false,
 ) {
     val audioState = audioStateFlow.collectAsState()
     val effectiveTarget = if (target in videoFrameTargets) target else PublishTarget.REELS
@@ -1332,13 +1334,13 @@ internal fun TakeEditCard(
     onFades: (Long, Long) -> Unit = { _, _ -> },
     onRestore: () -> Unit = {},
 ) {
-    var startMs by remember(take.id, take.sourceInMs) { mutableStateOf(take.sourceInMs.toFloat()) }
+    var startMs by remember(take.id, take.sourceInMs) { mutableFloatStateOf(take.sourceInMs.toFloat()) }
     var endMs by remember(take.id, take.sourceInMs, take.durationMs) {
-        mutableStateOf((take.sourceInMs + take.durationMs).toFloat())
+        mutableFloatStateOf((take.sourceInMs + take.durationMs).toFloat())
     }
-    var placedMs by remember(take.id, take.timelineStartMs) { mutableStateOf(take.timelineStartMs.toFloat()) }
-    var fadeInMs by remember(take.id, take.fadeInMs) { mutableStateOf(take.fadeInMs.toFloat()) }
-    var fadeOutMs by remember(take.id, take.fadeOutMs) { mutableStateOf(take.fadeOutMs.toFloat()) }
+    var placedMs by remember(take.id, take.timelineStartMs) { mutableFloatStateOf(take.timelineStartMs.toFloat()) }
+    var fadeInMs by remember(take.id, take.fadeInMs) { mutableFloatStateOf(take.fadeInMs.toFloat()) }
+    var fadeOutMs by remember(take.id, take.fadeOutMs) { mutableFloatStateOf(take.fadeOutMs.toFloat()) }
     val maxMs = take.sourceDurationMs.toFloat().coerceAtLeast(1f)
     var peaks by remember(take.id, wavFile.path) { mutableStateOf(FloatArray(0)) }
     LaunchedEffect(take.id, wavFile.path) {
