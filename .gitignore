@@ -32,5 +32,11 @@ google-services.json
 *service-account*.json
 *.pem
 *.p12
+*.pfx
 *.key
+*.b64
+*.base64
+secrets.properties
+signing.properties
+credentials.json
 *.log
