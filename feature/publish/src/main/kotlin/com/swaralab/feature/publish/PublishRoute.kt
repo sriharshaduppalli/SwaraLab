@@ -1,5 +1,6 @@
 package com.swaralab.feature.publish
 
+import com.swaralab.domain.layout.AppStorage
 import android.content.ContentValues
 import android.content.Context
 import android.os.Build
@@ -530,7 +531,7 @@ class PublishViewModel(
         viewModelScope.launch {
             var packed = false
             try {
-                val zipName = "${current.title.replace(Regex("[^a-zA-Z0-9]+"), "-")}-invite.swaralab"
+                val zipName = AppStorage.inviteFileName(current.title)
                 val zipFile = File(File(projectsDir, sessionId), SessionLayout.inviteFile(zipName))
                 val ok = withContext(Dispatchers.IO) { invitePack.exportZip(sessionId, zipFile) }
                 if (!ok) {
@@ -627,9 +628,9 @@ class PublishViewModel(
                     runCatching {
                         val resolver = context.contentResolver
                         val relativeDir = when {
-                            isVideo -> Environment.DIRECTORY_MOVIES + "/SwaraLab"
-                            isZip -> Environment.DIRECTORY_DOWNLOADS + "/SwaraLab"
-                            else -> Environment.DIRECTORY_MUSIC + "/SwaraLab"
+                            isVideo -> Environment.DIRECTORY_MOVIES + "/" + AppStorage.PUBLIC_FOLDER
+                            isZip -> Environment.DIRECTORY_DOWNLOADS + "/" + AppStorage.PUBLIC_FOLDER
+                            else -> Environment.DIRECTORY_MUSIC + "/" + AppStorage.PUBLIC_FOLDER
                         }
                         val values = ContentValues().apply {
                             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)

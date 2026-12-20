@@ -1,5 +1,6 @@
 package com.swaralab.ui
 
+import com.swaralab.domain.layout.SessionLayout
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
@@ -32,12 +33,12 @@ object LocalTakeShare {
     }
 
     fun latestTakeFile(sessionRoot: File): File? {
-        val takes = File(sessionRoot, "media/takes")
+        val takes = File(sessionRoot, SessionLayout.TAKES)
         if (!takes.isDirectory) return null
         val files = takes.listFiles().orEmpty().filter { file ->
             file.isFile &&
                 file.extension.lowercase() in setOf("wav", "m4a", "aac") &&
-                !file.name.equals("draft.wav", ignoreCase = true)
+                !file.name.equals(SessionLayout.DRAFT_WAV_NAME, ignoreCase = true)
         }
         return files.filter { it.extension.lowercase() in setOf("m4a", "aac") }.maxByOrNull { it.lastModified() }
             ?: files.maxByOrNull { it.lastModified() }

@@ -34,12 +34,16 @@ object SessionLayout {
 
     fun takeAac(takeId: String): String = "$TAKES/$takeId.m4a"
 
+    const val DRAFT_WAV_NAME = "draft.wav"
+
     /** Crash-safe dry vocal while a take is live. Promoted to [takeWav] on stop. */
-    const val DRAFT_WAV = "$TAKES/draft.wav"
+    const val DRAFT_WAV = "$TAKES/$DRAFT_WAV_NAME"
 
     fun draftWav(): String = DRAFT_WAV
 
-    const val TAKE_INDEX = "media/takes/index.json"
+    const val TAKE_INDEX_NAME = "index.json"
+
+    const val TAKE_INDEX = "$TAKES/$TAKE_INDEX_NAME"
 
     fun performanceVideo(takeId: String = "performance"): String = "$VIDEO/$takeId.mp4"
 

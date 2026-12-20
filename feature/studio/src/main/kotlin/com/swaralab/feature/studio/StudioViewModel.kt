@@ -1,5 +1,7 @@
 package com.swaralab.feature.studio
 
+import com.swaralab.domain.layout.AppStorage
+import com.swaralab.domain.config.AudioSpec
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
@@ -529,7 +531,7 @@ class StudioViewModel(
     fun checkForDraft() {
         viewModelScope.launch(Dispatchers.IO) {
             val file = File(File(projectsDir, sessionId), SessionLayout.draftWav())
-            if (!file.isFile || file.length() <= 44L + 48_000L) return@launch
+            if (!file.isFile || file.length() <= 44L + AudioSpec.SAMPLE_RATE_HZ.toLong()) return@launch
             val durationMs = ((file.length() - 44L) * 1000L) / 96_000L
             recoverableDraftState.value = RecoverableDraft(SessionLayout.draftWav(), durationMs)
         }
@@ -1114,7 +1116,7 @@ class StudioViewModel(
         viewModelScope.launch {
             val cleanName = fileName
                 .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .ifBlank { "backing.mp3" }
+                .ifBlank { AppStorage.DEFAULT_BACKING_NAME }
             val relativePath = SessionLayout.backingFile(cleanName)
             val destination = File(File(projectsDir, sessionId), relativePath)
             val imported = withContext(Dispatchers.IO) {
@@ -1214,7 +1216,7 @@ class StudioViewModel(
                     destination.parentFile?.mkdirs()
                     writeSampleDroneWav(
                         destination,
-                        sampleRate = 48_000,
+                        sampleRate = AudioSpec.SAMPLE_RATE_HZ,
                         durationSeconds = 16,
                         keyName = uiState.value?.keyName ?: "C",
                     )
@@ -1240,7 +1242,7 @@ class StudioViewModel(
                     destination.parentFile?.mkdirs()
                     writeGuideMelodyWav(
                         destination,
-                        sampleRate = 48_000,
+                        sampleRate = AudioSpec.SAMPLE_RATE_HZ,
                         keyName = current.keyName,
                         mode = current.scaleMode,
                     )
@@ -1616,7 +1618,7 @@ class StudioViewModel(
     fun startLatencyTap() {
         viewModelScope.launch {
             latencyTapAtMs = android.os.SystemClock.elapsedRealtime()
-            val rate = 48_000
+            val rate = AudioSpec.SAMPLE_RATE_HZ
             val samples = ShortArray(rate / 20)
             for (i in samples.indices) {
                 val env = 1f - i / samples.size.toFloat()

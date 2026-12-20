@@ -1,12 +1,13 @@
 package com.swaralab.app.ui
 
+import com.swaralab.domain.layout.AppStorage
 import android.content.Context
 import com.swaralab.domain.config.AppConfig
 import com.swaralab.domain.learn.GuruManifestParser
 import com.swaralab.domain.learn.GuruProfile
+import com.swaralab.app.net.HttpFetch
+import com.swaralab.domain.config.NetworkConfig
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -23,7 +24,7 @@ object GuruFeed {
     const val BUNDLED_NOTIFY_EMAIL = AppConfig.SUPPORT_EMAIL
 
     private fun cacheFile(context: Context): File =
-        File(File(context.filesDir, "swaralab"), "gurus-cache.json")
+        File(context.filesDir, AppStorage.GURUS_CACHE)
 
     private fun readManifestRaw(context: Context): String {
         val cache = cacheFile(context)
@@ -47,17 +48,7 @@ object GuruFeed {
 
     suspend fun refresh(context: Context): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = URL(MANIFEST_URL).openConnection() as HttpURLConnection
-            val body = try {
-                conn.connectTimeout = 5_000
-                conn.readTimeout = 10_000
-                conn.instanceFollowRedirects = true
-                conn.connect()
-                if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-                conn.inputStream.use { it.bufferedReader().readText() }
-            } finally {
-                conn.disconnect()
-            }
+            val body = HttpFetch.text(MANIFEST_URL, NetworkConfig.MANIFEST)
             // A valid empty feed removes paused teachers and can still supply a waitlist.
             if (GuruManifestParser.parseManifestOrNull(body) == null) return@runCatching false
             val cache = cacheFile(context)

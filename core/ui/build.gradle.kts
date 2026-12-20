@@ -8,6 +8,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":core:domain"))
     implementation(platform(libs.compose.bom))
     implementation(libs.bundles.compose)
     implementation(libs.compose.ui.tooling.preview)

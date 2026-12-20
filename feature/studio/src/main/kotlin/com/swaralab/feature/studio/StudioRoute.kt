@@ -1,5 +1,6 @@
 package com.swaralab.feature.studio
 
+import com.swaralab.domain.layout.AppStorage
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
@@ -457,7 +458,7 @@ fun StudioRoute(
                     ?.use { cursor ->
                         if (cursor.moveToFirst()) cursor.getString(0) else null
                     }
-            }.getOrNull() ?: "backing.mp3"
+            }.getOrNull() ?: AppStorage.DEFAULT_BACKING_NAME
 
             viewModel.importBackingFile(displayName) { destination ->
                 runCatching {

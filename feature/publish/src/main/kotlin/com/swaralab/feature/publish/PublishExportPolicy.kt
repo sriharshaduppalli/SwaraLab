@@ -1,5 +1,7 @@
 package com.swaralab.feature.publish
 
+import com.swaralab.domain.layout.AppStorage
+import com.swaralab.domain.config.ShareLimits
 import com.swaralab.domain.config.ShareTargets
 import com.swaralab.domain.model.PublishTarget
 import com.swaralab.domain.port.ExportKind
@@ -7,7 +9,7 @@ import com.swaralab.domain.port.ExportRequest
 
 /** Sharing an existing file never changes its container, contents, or selected time window. */
 internal object PublishExportPolicy {
-    const val SHARE_MAX_BYTES = 15L * 1024 * 1024
+    const val SHARE_MAX_BYTES = ShareLimits.WHATSAPP_MAX_BYTES
 
     fun shareKind(target: PublishTarget, hasCameraVideo: Boolean, packageName: String?): ExportKind {
         val video = if (hasCameraVideo) ExportKind.VIDEO else ExportKind.LYRIC_VIDEO
@@ -35,7 +37,7 @@ internal object PublishExportPolicy {
         "m4a" -> "audio/mp4"
         "aac" -> "audio/aac"
         "wav" -> "audio/wav"
-        "zip", "swaralab" -> "application/zip"
+        "zip", AppStorage.INVITE_EXTENSION -> "application/zip"
         else -> "application/octet-stream"
     }
 

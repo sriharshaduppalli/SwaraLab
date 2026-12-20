@@ -107,7 +107,7 @@ class FileTakeCatalog(
         mutate(sessionId) { index ->
             val takesDir = File(File(projectsRoot, sessionId), SessionLayout.TAKES)
             takesDir.listFiles()?.forEach { file ->
-                if (file.name == "index.json" || file.name.equals("draft.wav", ignoreCase = true)) return@forEach
+                if (file.name == SessionLayout.TAKE_INDEX_NAME || file.name.equals(SessionLayout.DRAFT_WAV_NAME, ignoreCase = true)) return@forEach
                 val wavRelative = "${SessionLayout.TAKES}/${file.nameWithoutExtension}.wav"
                 val ownRelative = "${SessionLayout.TAKES}/${file.name}"
                 val keep = ownRelative in keepWavPaths || wavRelative in keepWavPaths

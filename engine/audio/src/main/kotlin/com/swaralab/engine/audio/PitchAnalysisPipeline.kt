@@ -1,5 +1,6 @@
 package com.swaralab.engine.audio
 
+import com.swaralab.domain.config.AudioSpec
 import com.swaralab.domain.audio.AutocorrelationPitchDetector
 import com.swaralab.domain.audio.PitchDetector
 import com.swaralab.domain.audio.PitchSample
@@ -21,7 +22,7 @@ import java.util.concurrent.ArrayBlockingQueue
  */
 class PitchAnalysisPipeline(
     private val pitchDetector: PitchDetector = AutocorrelationPitchDetector(),
-    private val sampleRate: Int = 48_000,
+    private val sampleRate: Int = AudioSpec.SAMPLE_RATE_HZ,
 ) {
     private val queue = ArrayBlockingQueue<FloatArray>(8)
     private val _currentPitch = MutableStateFlow<PitchSample?>(null)

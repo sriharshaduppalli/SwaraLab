@@ -1,5 +1,6 @@
 package com.swaralab.domain.audio
 
+import com.swaralab.domain.config.AudioSpec
 import java.util.Locale
 import kotlin.math.pow
 
@@ -25,7 +26,7 @@ object FfmpegAudioFilters {
         return parts.joinToString(",")
     }
 
-    fun audioFilter(semitones: Int, tempo: Float, sampleRate: Int = 48_000): String {
+    fun audioFilter(semitones: Int, tempo: Float, sampleRate: Int = AudioSpec.SAMPLE_RATE_HZ): String {
         val speed = tempo.toDouble().coerceIn(0.5, 1.5)
         if (semitones == 0) return atempoChain(speed)
         val pitch = pitchFactor(semitones)

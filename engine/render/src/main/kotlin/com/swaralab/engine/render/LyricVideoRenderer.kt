@@ -8,6 +8,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import com.swaralab.domain.config.VideoSpec
 import com.swaralab.domain.model.FrameFormat
 import com.swaralab.domain.model.SafeFrames
 import com.swaralab.domain.model.SessionDocument
@@ -21,8 +22,8 @@ import kotlin.math.roundToInt
  * Reels / Shorts / WhatsApp safe frame stored on the session.
  */
 object LyricVideoRenderer {
-    private const val WIDTH = 1080
-    private const val HEIGHT = 1920
+    private const val WIDTH = VideoSpec.MASTER_WIDTH
+    private const val HEIGHT = VideoSpec.MASTER_HEIGHT
     private const val FPS = 24
 
     private const val TAG = "SwaraLyricVideo"

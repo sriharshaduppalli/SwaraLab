@@ -1,5 +1,6 @@
 package com.swaralab.feature.account
 
+import com.swaralab.domain.layout.AppStorage
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -312,9 +313,7 @@ class AccountViewModel(
             if (projectsDir.isDirectory) {
                 projectsDir.listFiles().orEmpty().forEach { session ->
                     File(session, SessionLayout.EXPORTS).listFiles().orEmpty().forEach { file ->
-                        val invite = file.name.contains("invite", ignoreCase = true) ||
-                            file.extension.equals("swaralab", ignoreCase = true) ||
-                            file.name.endsWith(".swaralab.zip", ignoreCase = true)
+                        val invite = AppStorage.isInviteFile(file.name)
                         if (file.isFile && !invite && file.delete()) removed++
                     }
                 }
@@ -1080,11 +1079,7 @@ private fun listInvitePacks(projectsDir: File): List<String> {
             File(session, SessionLayout.EXPORTS).listFiles().orEmpty().toList()
         }
         ?.filter { file ->
-            file.isFile && (
-                file.name.contains("invite", ignoreCase = true) ||
-                    file.extension.equals("swaralab", ignoreCase = true) ||
-                    file.name.endsWith(".swaralab.zip", ignoreCase = true)
-                )
+            file.isFile && AppStorage.isInviteFile(file.name)
         }
         ?.map { it.name }
         ?.sorted()

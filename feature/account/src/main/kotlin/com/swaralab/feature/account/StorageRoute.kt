@@ -1,5 +1,6 @@
 package com.swaralab.feature.account
 
+import com.swaralab.domain.layout.AppStorage
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -82,9 +83,7 @@ class StorageViewModel(
                     val files = if (!exports.exists()) emptyArray() else
                         exports.listFiles() ?: throw IOException("Could not list exports for ${session.name}.")
                     files.forEach { file ->
-                        val invite = file.name.contains("invite", ignoreCase = true) ||
-                            file.extension.equals("swaralab", ignoreCase = true) ||
-                            file.name.endsWith(".swaralab.zip", ignoreCase = true)
+                        val invite = AppStorage.isInviteFile(file.name)
                         if (file.isFile && !invite && !file.delete()) {
                             throw IOException("Could not remove export ${file.name}.")
                         }

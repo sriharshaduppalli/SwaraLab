@@ -1,5 +1,7 @@
 package com.swaralab.engine.render
 
+import com.swaralab.domain.config.AudioSpec
+import com.swaralab.domain.config.ShareLimits
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -57,7 +59,7 @@ class WavMixRenderEngine(
             }
             val exportDocument = ExportEncodingPolicy.documentForTarget(document, request.target)
             val sessionFolder = File(projectsRoot, document.id)
-            val targetSampleRate = 48_000
+            val targetSampleRate = AudioSpec.SAMPLE_RATE_HZ
             onProgress(0.05f)
 
             val rawStereo = renderStereo(exportDocument, sessionFolder, targetSampleRate)
@@ -105,7 +107,7 @@ class WavMixRenderEngine(
                     val relativePath = SessionLayout.exportFile(fileName)
                     val outFile = File(sessionFolder, relativePath).also { it.parentFile?.mkdirs() }
                     // This is our export budget, not a claim about a service's current limits.
-                    val sizeCap = if (request.target == PublishTarget.WHATSAPP) 15_000_000L else null
+                    val sizeCap = if (request.target == PublishTarget.WHATSAPP) ShareLimits.WHATSAPP_MAX_BYTES else null
                     var compactError: String? = null
                     if (CompactAudioEncoder.writeAacM4a(
                             outFile, targetSampleRate, stereo.left, stereo.right, maxBytes = sizeCap,
@@ -244,37 +246,37 @@ class WavMixRenderEngine(
     override suspend fun preview(document: SessionDocument, maxDurationMs: Long): MixPreview? =
         withContext(Dispatchers.IO) {
             val sessionFolder = File(projectsRoot, document.id)
-            val stereo = renderStereo(document, sessionFolder, 48_000, maxDurationMs) ?: return@withContext null
-            MixPreview(left = stereo.left, right = stereo.right, sampleRate = 48_000)
+            val stereo = renderStereo(document, sessionFolder, AudioSpec.SAMPLE_RATE_HZ, maxDurationMs) ?: return@withContext null
+            MixPreview(left = stereo.left, right = stereo.right, sampleRate = AudioSpec.SAMPLE_RATE_HZ)
         }
 
     override suspend fun writeMonitorBed(document: SessionDocument, destination: File): Boolean =
         withContext(Dispatchers.IO) {
             val sessionFolder = File(projectsRoot, document.id)
-            val stereo = renderStereo(document, sessionFolder, 48_000, monitor = true) ?: return@withContext false
+            val stereo = renderStereo(document, sessionFolder, AudioSpec.SAMPLE_RATE_HZ, monitor = true) ?: return@withContext false
             destination.parentFile?.mkdirs()
-            writePcm16StereoWav(destination, 48_000, stereo.left, stereo.right)
+            writePcm16StereoWav(destination, AudioSpec.SAMPLE_RATE_HZ, stereo.left, stereo.right)
             destination.isFile && destination.length() > 44L
         }
 
     override suspend fun writeInstrumental(source: File, destination: File): InstrumentalResult =
         withContext(Dispatchers.IO) {
-            val stereo = decodeAudioFileToStereo48k(source, 48_000)
+            val stereo = decodeAudioFileToStereo48k(source, AudioSpec.SAMPLE_RATE_HZ)
                 ?: return@withContext InstrumentalResult.Failed("Could not read that song.")
-            val made = VocalCancel.apply(stereo.first, stereo.second, 48_000)
+            val made = VocalCancel.apply(stereo.first, stereo.second, AudioSpec.SAMPLE_RATE_HZ)
             destination.parentFile?.mkdirs()
-            writePcm16StereoWav(destination, 48_000, made.left, made.right)
-            val durationMs = ((made.left.size * 1000L) / 48_000L).coerceAtLeast(1L)
+            writePcm16StereoWav(destination, AudioSpec.SAMPLE_RATE_HZ, made.left, made.right)
+            val durationMs = ((made.left.size * 1000L) / AudioSpec.SAMPLE_RATE_HZ.toLong()).coerceAtLeast(1L)
             InstrumentalResult.Written(durationMs = durationMs, mostlyMono = made.mostlyMono)
         }
 
     override suspend fun transcodeToWav48k(source: File, destination: File): Long =
         withContext(Dispatchers.IO) {
-            val stereo = decodeAudioFileToStereo48k(source, 48_000)
+            val stereo = decodeAudioFileToStereo48k(source, AudioSpec.SAMPLE_RATE_HZ)
                 ?: return@withContext 0L
             destination.parentFile?.mkdirs()
-            writePcm16StereoWav(destination, 48_000, stereo.first, stereo.second)
-            ((stereo.first.size * 1000L) / 48_000L).coerceAtLeast(0L)
+            writePcm16StereoWav(destination, AudioSpec.SAMPLE_RATE_HZ, stereo.first, stereo.second)
+            ((stereo.first.size * 1000L) / AudioSpec.SAMPLE_RATE_HZ.toLong()).coerceAtLeast(0L)
         }
 
     private data class StereoMix(
@@ -595,7 +597,7 @@ class WavMixRenderEngine(
         val mono = FloatArray(left.size) { i ->
             if (i < right.size) (left[i] + right[i]) * 0.5f else left[i]
         }
-        val atTarget = if (rate == 48_000 || rate <= 0) mono else resample(mono, rate / 48_000f)
+        val atTarget = if (rate == AudioSpec.SAMPLE_RATE_HZ || rate <= 0) mono else resample(mono, rate / AudioSpec.SAMPLE_RATE_HZ.toFloat())
         return ShortArray(atTarget.size) { i ->
             (atTarget[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
         }
@@ -614,7 +616,7 @@ class WavMixRenderEngine(
         if (String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE") return null
         var offset = 12
         var channels = 1
-        var sampleRate = 48_000
+        var sampleRate = AudioSpec.SAMPLE_RATE_HZ
         var bits = 16
         var audioFormat = 1
         var dataStart = -1
@@ -729,7 +731,7 @@ class WavMixRenderEngine(
             var inputDone = false
             var outputDone = false
             // Cap decoding at 6 minutes max to protect memory
-            val maxDecodedBytes = sourceRate * channels * 2 * 360
+            val maxDecodedBytes = sourceRate * channels * 2 * AudioSpec.MAX_DECODE_SECONDS
 
             while (!outputDone && pcmOut.size() < maxDecodedBytes) {
                 if (!inputDone) {

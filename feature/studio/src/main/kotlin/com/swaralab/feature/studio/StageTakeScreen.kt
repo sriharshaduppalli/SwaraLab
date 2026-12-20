@@ -1,5 +1,6 @@
 package com.swaralab.feature.studio
 
+import com.swaralab.domain.audio.VoiceGym
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -647,7 +648,7 @@ internal fun PitchVisualizer(
         drawCircle(
             color = when {
                 abs(cents) < 15 -> goodColor
-                abs(cents) < 35 -> warnColor
+                abs(cents) < VoiceGym.DEFAULT_TOLERANCE_CENTS -> warnColor
                 else -> offColor
             },
             radius = 12f,

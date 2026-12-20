@@ -1,5 +1,6 @@
 package com.swaralab.feature.studio
 
+import com.swaralab.domain.audio.VoiceGym
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
@@ -800,8 +801,8 @@ internal fun StagePitchChip(audioStateFlow: StateFlow<AudioEngineState>) {
                 note = "${metrics.swaraName}  ·  ${metrics.noteName}  ·  ${metrics.pitchHz.roundToInt()} Hz"
                 tuning = when {
                     kotlin.math.abs(metrics.centsOffset) <= 12 -> "In tune"
-                    kotlin.math.abs(metrics.centsOffset) <= 35 && metrics.centsOffset < 0 -> "A little low"
-                    kotlin.math.abs(metrics.centsOffset) <= 35 -> "A little high"
+                    kotlin.math.abs(metrics.centsOffset) <= VoiceGym.DEFAULT_TOLERANCE_CENTS && metrics.centsOffset < 0 -> "A little low"
+                    kotlin.math.abs(metrics.centsOffset) <= VoiceGym.DEFAULT_TOLERANCE_CENTS -> "A little high"
                     metrics.centsOffset < 0 -> "Low · lift the note"
                     else -> "High · ease the note"
                 }

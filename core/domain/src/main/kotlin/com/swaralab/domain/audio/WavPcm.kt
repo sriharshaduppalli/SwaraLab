@@ -1,5 +1,6 @@
 package com.swaralab.domain.audio
 
+import com.swaralab.domain.config.AudioSpec
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -12,7 +13,7 @@ data class MonoPcm(
 )
 
 object WavPcm {
-    fun readMono(file: File, maxSeconds: Int = 360): MonoPcm? {
+    fun readMono(file: File, maxSeconds: Int = AudioSpec.MAX_DECODE_SECONDS): MonoPcm? {
         if (!file.isFile || file.length() < 44L) return null
         return runCatching {
             RandomAccessFile(file, "r").use { raf ->
@@ -21,7 +22,7 @@ object WavPcm {
                 if (String(head, 0, 4, Charsets.US_ASCII) != "RIFF") return null
                 if (String(head, 8, 4, Charsets.US_ASCII) != "WAVE") return null
                 var channels = 1
-                var sampleRate = 48_000
+                var sampleRate = AudioSpec.SAMPLE_RATE_HZ
                 var bits = 16
                 var dataOffset = -1L
                 var dataSize = 0

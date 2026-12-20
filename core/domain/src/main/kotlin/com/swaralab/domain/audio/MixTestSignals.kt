@@ -1,5 +1,6 @@
 package com.swaralab.domain.audio
 
+import com.swaralab.domain.config.AudioSpec
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -11,7 +12,7 @@ import kotlin.math.sin
  * tools/generate_mix_test_signals.py (same recipe ids).
  */
 object MixTestSignals {
-    const val SAMPLE_RATE = 48_000
+    const val SAMPLE_RATE = AudioSpec.SAMPLE_RATE_HZ
     const val DURATION_SEC = 5.0
     const val FREQUENCY_HZ = 440.0
     const val VOLUME = 0.5f

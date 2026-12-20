@@ -1,12 +1,13 @@
 package com.swaralab.app.ui
 
 import android.content.Context
+import com.swaralab.app.net.HttpFetch
 import com.swaralab.domain.audio.TrendingManifestParser
-import com.swaralab.domain.config.AppConfig
 import com.swaralab.domain.audio.TrendingSong
+import com.swaralab.domain.config.AppConfig
+import com.swaralab.domain.config.NetworkConfig
+import com.swaralab.domain.layout.AppStorage
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -21,7 +22,7 @@ object TrendingFeed {
     const val MANIFEST_URL = AppConfig.TRENDING_MANIFEST_URL
 
     private fun cacheFile(context: Context): File =
-        File(File(context.filesDir, "swaralab"), "trending-cache.json")
+        File(context.filesDir, AppStorage.TRENDING_CACHE)
 
     /** Last successfully fetched manifest, or an empty list when never fetched. */
     fun cached(context: Context): List<TrendingSong> {
@@ -33,17 +34,7 @@ object TrendingFeed {
     /** Fetches the manifest over the network and refreshes the cache. */
     suspend fun refresh(context: Context): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = URL(MANIFEST_URL).openConnection() as HttpURLConnection
-            val body = try {
-                conn.connectTimeout = 5_000
-                conn.readTimeout = 10_000
-                conn.instanceFollowRedirects = true
-                conn.connect()
-                if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-                conn.inputStream.use { it.bufferedReader().readText() }
-            } finally {
-                conn.disconnect()
-            }
+            val body = HttpFetch.text(MANIFEST_URL, NetworkConfig.MANIFEST)
             val songs = TrendingManifestParser.parse(body)
             if (songs.isEmpty()) return@runCatching false
             val cache = cacheFile(context)
@@ -60,32 +51,21 @@ object TrendingFeed {
         onProgress: (Float) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = URL(url).openConnection() as HttpURLConnection
-            try {
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 30_000
-                conn.instanceFollowRedirects = true
-                conn.connect()
-                if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-                val total = conn.contentLengthLong
-                conn.inputStream.use { input ->
-                    destination.parentFile?.mkdirs()
-                    destination.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        var copied = 0L
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read < 0) break
-                            out.write(buf, 0, read)
-                            copied += read
-                            if (total > 0) {
-                                onProgress((copied.toDouble() / total).toFloat().coerceIn(0.02f, 1f))
-                            }
+            HttpFetch.get(url, NetworkConfig.SONG_DOWNLOAD) { input, total ->
+                destination.parentFile?.mkdirs()
+                destination.outputStream().use { out ->
+                    val buf = ByteArray(NetworkConfig.DOWNLOAD_BUFFER_BYTES)
+                    var copied = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        out.write(buf, 0, read)
+                        copied += read
+                        if (total > 0) {
+                            onProgress((copied.toDouble() / total).toFloat().coerceIn(0.02f, 1f))
                         }
                     }
                 }
-            } finally {
-                conn.disconnect()
             }
             destination.isFile && destination.length() > 0L
         }.getOrDefault(false)
@@ -93,18 +73,6 @@ object TrendingFeed {
 
     /** Fetches a small text resource such as an LRC lyrics file. */
     suspend fun downloadText(url: String): String = withContext(Dispatchers.IO) {
-        runCatching {
-            val conn = URL(url).openConnection() as HttpURLConnection
-            try {
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 20_000
-                conn.instanceFollowRedirects = true
-                conn.connect()
-                if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-                conn.inputStream.use { it.bufferedReader().readText() }
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrDefault("")
+        runCatching { HttpFetch.text(url, NetworkConfig.SMALL_TEXT) }.getOrDefault("")
     }
 }

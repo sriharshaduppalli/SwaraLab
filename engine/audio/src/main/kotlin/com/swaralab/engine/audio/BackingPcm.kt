@@ -1,5 +1,6 @@
 package com.swaralab.engine.audio
 
+import com.swaralab.domain.config.AudioSpec
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -19,7 +20,7 @@ internal object BackingPcm {
     private fun MediaFormat.intOr(key: String, fallback: Int): Int =
         if (containsKey(key)) getInteger(key) else fallback
 
-    fun loadMono48k(file: File, targetRate: Int = 48_000): BedPcm? {
+    fun loadMono48k(file: File, targetRate: Int = AudioSpec.SAMPLE_RATE_HZ): BedPcm? {
         if (!file.isFile) return null
         readWavMono(file, targetRate)?.let { return it }
         return decodeCompressed(file, targetRate)
@@ -67,7 +68,7 @@ internal object BackingPcm {
             mono[i] = (l + r) * 0.5f
         }
         val resampled = resample(mono, sampleRate, targetRate)
-        val truncated = resampled.size > targetRate * 360
+        val truncated = resampled.size > targetRate * AudioSpec.MAX_DECODE_SECONDS
         return BedPcm(cap48k(resampled, targetRate), truncated)
     }.getOrNull()
 
@@ -103,7 +104,7 @@ internal object BackingPcm {
         val info = MediaCodec.BufferInfo()
         var inputDone = false
         var outputDone = false
-        val cap = sourceRate * channels * 2 * 360
+        val cap = sourceRate * channels * 2 * AudioSpec.MAX_DECODE_SECONDS
         while (!outputDone && pcm.size() < cap) {
             if (!inputDone) {
                 val inIndex = codec.dequeueInputBuffer(8_000L)
@@ -167,11 +168,11 @@ internal object BackingPcm {
         val resampled = resample(mono, sourceRate, targetRate)
         // The decode loop also exits early when the size cap is hit — that is
         // a truncated song, and the caller must fall back to MediaPlayer.
-        val truncated = !outputDone || resampled.size > targetRate * 360
+        val truncated = !outputDone || resampled.size > targetRate * AudioSpec.MAX_DECODE_SECONDS
         return BedPcm(cap48k(resampled, targetRate), truncated)
     }.getOrNull()
 
-    fun writeWavMono(file: File, samples: ShortArray, sampleRate: Int = 48_000): Boolean = runCatching {
+    fun writeWavMono(file: File, samples: ShortArray, sampleRate: Int = AudioSpec.SAMPLE_RATE_HZ): Boolean = runCatching {
         file.parentFile?.mkdirs()
         val dataBytes = samples.size * 2
         val out = ByteArray(44 + dataBytes)
@@ -209,7 +210,7 @@ internal object BackingPcm {
     }
 
     private fun cap48k(samples: ShortArray, targetRate: Int): ShortArray {
-        val max = targetRate * 360
+        val max = targetRate * AudioSpec.MAX_DECODE_SECONDS
         return if (samples.size <= max) samples else samples.copyOf(max)
     }
 

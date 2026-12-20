@@ -1,5 +1,6 @@
 package com.swaralab.app.ui
 
+import com.swaralab.domain.layout.AppStorage
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -94,7 +95,7 @@ class ImportViewModel(
                 runCatching {
                     val sessionId = startSession(SessionKind.SONG, reuseRecentEmpty = false)
                     val rawName = displayNameOf(uri)
-                    val cleanName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "backing.mp3" }
+                    val cleanName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { AppStorage.DEFAULT_BACKING_NAME }
                     val relative = SessionLayout.backingFile(cleanName)
                     val dest = File(File(projectsDir, sessionId), relative)
                     dest.parentFile?.mkdirs()
@@ -200,7 +201,7 @@ fun ImportRoute(
                 context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                     val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (cursor.moveToFirst() && index >= 0) cursor.getString(index) else null
-                } ?: uri.lastPathSegment ?: "backing.mp3"
+                } ?: uri.lastPathSegment ?: AppStorage.DEFAULT_BACKING_NAME
             },
             analytics = analytics,
         ),

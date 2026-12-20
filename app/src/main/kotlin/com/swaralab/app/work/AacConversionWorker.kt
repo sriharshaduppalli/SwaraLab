@@ -1,5 +1,7 @@
 package com.swaralab.app.work
 
+import com.swaralab.domain.layout.SessionLayout
+import com.swaralab.domain.layout.AppStorage
 import com.swaralab.domain.audio.WavPcm
 import com.swaralab.domain.model.ConversionStatus
 import com.swaralab.domain.port.TakeCatalog
@@ -35,8 +37,8 @@ class CoroutineTakeConversion(
             try {
                 val wav = File(wavAbsolutePath)
                 val aac = File(aacAbsolutePath)
-                val relative = aacAbsolutePath.substringAfter("swaralab/projects/$sessionId/").ifBlank {
-                    "media/takes/$takeId.m4a"
+                val relative = aacAbsolutePath.substringAfter("${AppStorage.PROJECTS}/$sessionId/").ifBlank {
+                    SessionLayout.takeAac(takeId)
                 }
                 val pcm = WavPcm.readMono(wav)
                 val ok = pcm != null && CompactAudioEncoder.writeAacM4a(aac, pcm.sampleRate, pcm.samples)

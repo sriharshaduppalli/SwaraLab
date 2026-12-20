@@ -1,5 +1,6 @@
 package com.swaralab.engine.audio
 
+import com.swaralab.domain.config.AudioSpec
 import android.annotation.SuppressLint
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -306,7 +307,7 @@ class AndroidAudioEngine(
         val relativePath = SessionLayout.draftWav()
         val wavFile = File(File(projectsRoot, sessionId), relativePath)
         wavFile.parentFile?.mkdirs()
-        val sampleRate = 48_000
+        val sampleRate = AudioSpec.SAMPLE_RATE_HZ
         val recover = draftModePath != null
         val append = recover && wavFile.isFile && wavFile.length() > 44L
         val active = ActiveRecording(
@@ -480,15 +481,15 @@ class AndroidAudioEngine(
             armedRequest = armedRequest?.copy(punchStartMs = ms)
         }
         states.update { it.copy(positionMs = ms) }
-        OboeMic.seek(((ms * 48_000L) / 1000L).toInt())
+        OboeMic.seek(((ms * AudioSpec.SAMPLE_RATE_HZ.toLong()) / 1000L).toInt())
         runCatching { mediaPlayer?.seekTo(ms.toInt()) }
     }
 
     override fun setLoopRegion(region: LoopRegion?, enabled: Boolean) {
         activeLoop = if (enabled) region else null
         if (region != null && enabled) {
-            val start = ((region.startMs * 48_000L) / 1000L).toInt()
-            val end = ((region.endMs * 48_000L) / 1000L).toInt()
+            val start = ((region.startMs * AudioSpec.SAMPLE_RATE_HZ.toLong()) / 1000L).toInt()
+            val end = ((region.endMs * AudioSpec.SAMPLE_RATE_HZ.toLong()) / 1000L).toInt()
             OboeMic.setLoopRegion(start, end, true)
         } else {
             OboeMic.setLoopRegion(0, 0, false)
@@ -1509,7 +1510,7 @@ class AndroidAudioEngine(
     ) {
         playbackMeterJob?.cancel()
         playbackMeterJob = scope.launch {
-            var sampleRate = 48_000
+            var sampleRate = AudioSpec.SAMPLE_RATE_HZ
             var channels = 1
             var totalFrames = 0L
             val raf = runCatching { RandomAccessFile(wavFile, "r") }.getOrNull() ?: return@launch

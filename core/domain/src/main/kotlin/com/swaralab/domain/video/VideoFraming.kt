@@ -1,5 +1,7 @@
 package com.swaralab.domain.video
 
+import com.swaralab.domain.config.VideoSpec
+
 /**
  * How the 9:16 stage crops a camera frame so export matches the preview.
  */
@@ -11,8 +13,8 @@ data class PixelBox(
 )
 
 object VideoFraming {
-    const val PORTRAIT_WIDTH = 1080
-    const val PORTRAIT_HEIGHT = 1920
+    const val PORTRAIT_WIDTH = VideoSpec.MASTER_WIDTH
+    const val PORTRAIT_HEIGHT = VideoSpec.MASTER_HEIGHT
     const val PORTRAIT_ASPECT = 9f / 16f
 
     fun displaySize(width: Int, height: Int, rotationDegrees: Int): Pair<Int, Int> {

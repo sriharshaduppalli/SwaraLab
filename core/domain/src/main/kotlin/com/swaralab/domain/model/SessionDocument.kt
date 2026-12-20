@@ -344,8 +344,8 @@ data class PixelInsets(
 )
 
 object SafeFrames {
-    const val MASTER_WIDTH = 1080
-    const val MASTER_HEIGHT = 1920
+    const val MASTER_WIDTH = com.swaralab.domain.config.VideoSpec.MASTER_WIDTH
+    const val MASTER_HEIGHT = com.swaralab.domain.config.VideoSpec.MASTER_HEIGHT
 
     fun forTarget(target: PublishTarget): PixelInsets = when (target) {
         PublishTarget.REELS -> PixelInsets(top = 220, bottom = 420, left = 60, right = 140)

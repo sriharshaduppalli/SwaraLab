@@ -1,5 +1,6 @@
 package com.swaralab.app.graph
 
+import com.swaralab.domain.layout.AppStorage
 import com.swaralab.domain.codec.SessionCodec
 import com.swaralab.domain.command.SessionReducer
 import com.swaralab.domain.identity.UuidIdGenerator
@@ -65,13 +66,13 @@ class SwaraLabGraph(context: Context) {
     private val clock = SystemClock()
     private val ids = UuidIdGenerator()
     private val reducer = SessionReducer(ids, clock)
-    val projectsDir = File(filesDir, "swaralab/projects")
+    val projectsDir = File(filesDir, AppStorage.PROJECTS)
     val sessions: SessionRepository = FileSessionRepository(projectsDir, SessionCodec())
     val takeCatalog = FileTakeCatalog(projectsDir)
     val takeConversion = CoroutineTakeConversion(takeCatalog)
-    val accounts: AccountRepository = FileAccountRepository(File(filesDir, "swaralab/accounts.json"))
-    val appSettings = FileAppSettings(File(filesDir, "swaralab/settings.properties"))
-    val analytics: Analytics = FileAnalytics(File(filesDir, "swaralab/analytics.log")).also {
+    val accounts: AccountRepository = FileAccountRepository(File(filesDir, AppStorage.ACCOUNTS))
+    val appSettings = FileAppSettings(File(filesDir, AppStorage.SETTINGS))
+    val analytics: Analytics = FileAnalytics(File(filesDir, AppStorage.ANALYTICS_LOG)).also {
         it.log(AnalyticsEvent.APP_OPEN)
     }
     val audio: AudioEngine = AndroidAudioEngine(projectsDir, ids, appContext = context.applicationContext)
@@ -105,7 +106,7 @@ class SwaraLabGraph(context: Context) {
     val restoreSession = RestoreSession(sessions)
     val cleanUnusedTakes = CleanUnusedTakes(sessions, takeCatalog)
     val sessionAutoSave = SessionAutoSave(sessions, appSettings)
-    val gymProgress = FileGymProgress(File(filesDir, "swaralab/gym-progress.json"))
+    val gymProgress = FileGymProgress(File(filesDir, AppStorage.GYM_PROGRESS))
     val invitePack = SessionInvitePack(projectsDir, SessionCodec(), ids, clock)
     val registerAccount = RegisterAccount(accounts, ids)
     val signIn = SignIn(accounts)

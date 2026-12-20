@@ -1,5 +1,6 @@
 package com.swaralab.app.ui
 
+import com.swaralab.domain.config.AudioSpec
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -110,7 +111,7 @@ private class MicMeter(private val onSample: (GymSample) -> Unit) {
 
     fun start(context: Context) {
         if (recorder != null) return
-        val sampleRate = 48_000
+        val sampleRate = AudioSpec.SAMPLE_RATE_HZ
         val minBuffer = AudioRecord.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_IN_MONO,
@@ -214,7 +215,7 @@ class LoopPlayer {
 
     fun playTone(freqHz: Double, seconds: Double = 2.0, volume: Float = 0.30f) {
         stop()
-        val rate = 48_000
+        val rate = AudioSpec.SAMPLE_RATE_HZ
         val cycles = (freqHz * seconds).roundToInt().coerceAtLeast(1)
         val frames = ((rate.toLong() * cycles) / freqHz).toInt().coerceAtLeast(rate)
         val buf = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
@@ -231,7 +232,7 @@ class LoopPlayer {
 
     fun playClicks(bpm: Int, beats: Int = 4, volume: Float = 0.5f) {
         stop()
-        val rate = 48_000
+        val rate = AudioSpec.SAMPLE_RATE_HZ
         val periodFrames = (rate * 60.0 / bpm.coerceAtLeast(30)).toInt()
         val frames = periodFrames * beats
         val buf = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
@@ -262,7 +263,7 @@ class LoopPlayer {
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(48_000)
+                    .setSampleRate(AudioSpec.SAMPLE_RATE_HZ)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build(),
             )
@@ -1052,14 +1053,14 @@ private fun TuneSaPanel(
         Text(
             text = when {
                 liveCents == null -> "Sing into the mic — the meter moves when voice is detected."
-                abs(liveCents) <= 35 -> "In the green band — keep holding."
-                liveCents > 35 -> "A little sharp — ease the pitch down toward Sa."
+                abs(liveCents) <= VoiceGym.DEFAULT_TOLERANCE_CENTS -> "In the green band — keep holding."
+                liveCents > VoiceGym.DEFAULT_TOLERANCE_CENTS -> "A little sharp — ease the pitch down toward Sa."
                 else -> "A little flat — lift the pitch up toward Sa."
             },
             style = MaterialTheme.typography.bodySmall,
             color = when {
                 liveCents == null -> SwaraColors.Muted
-                abs(liveCents) <= 35 -> SwaraColors.Teal
+                abs(liveCents) <= VoiceGym.DEFAULT_TOLERANCE_CENTS -> SwaraColors.Teal
                 else -> SwaraColors.Gold
             },
             modifier = Modifier.fillMaxWidth(),
@@ -1179,7 +1180,7 @@ private fun CentsMeter(cents: Double?) {
         style = MaterialTheme.typography.titleMedium,
         color = when {
             cents == null -> SwaraColors.Muted
-            abs(cents) <= 35 -> SwaraColors.Teal
+            abs(cents) <= VoiceGym.DEFAULT_TOLERANCE_CENTS -> SwaraColors.Teal
             else -> SwaraColors.Rose
         },
         textAlign = TextAlign.Center,
@@ -1205,7 +1206,7 @@ private fun CentsMeter(cents: Double?) {
         if (value != null) {
             val x = size.width * ((value + 50.0) / 100.0).toFloat()
             drawCircle(
-                color = if (abs(value) <= 35) SwaraColors.Teal else SwaraColors.Rose,
+                color = if (abs(value) <= VoiceGym.DEFAULT_TOLERANCE_CENTS) SwaraColors.Teal else SwaraColors.Rose,
                 radius = 9f,
                 center = Offset(x, centerY),
             )

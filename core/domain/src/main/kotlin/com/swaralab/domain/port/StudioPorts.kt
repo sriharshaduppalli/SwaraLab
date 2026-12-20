@@ -1,5 +1,6 @@
 package com.swaralab.domain.port
 
+import com.swaralab.domain.config.AudioSpec
 import com.swaralab.domain.audio.LiveMonitorEffect
 import com.swaralab.domain.audio.LoopRegion
 import com.swaralab.domain.audio.TrackProcessingConfig
@@ -109,7 +110,7 @@ data class AudioEngineState(
 data class ArmRequest(
     val sessionId: String,
     val output: GearRoute,
-    val sampleRate: Int = 48_000,
+    val sampleRate: Int = AudioSpec.SAMPLE_RATE_HZ,
     val backingRelativePath: String? = null,
     val rootKeyName: String = "C",
     val tempoBpm: Double = 80.0,
@@ -214,7 +215,7 @@ interface AudioEngine {
         sessionId: String,
         left: FloatArray,
         right: FloatArray = left,
-        sampleRate: Int = 48_000,
+        sampleRate: Int = AudioSpec.SAMPLE_RATE_HZ,
         loop: Boolean = false,
         replace: Boolean = false,
     ) {}
@@ -274,7 +275,7 @@ sealed interface ExportResult {
 data class MixPreview(
     val left: FloatArray,
     val right: FloatArray,
-    val sampleRate: Int = 48_000,
+    val sampleRate: Int = AudioSpec.SAMPLE_RATE_HZ,
 )
 
 /**

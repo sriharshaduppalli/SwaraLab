@@ -1,5 +1,6 @@
 package com.swaralab.domain.audio
 
+import com.swaralab.domain.config.AudioSpec
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -115,7 +116,7 @@ object TrendingLoops {
      * Several OEM MediaPlayer/AudioTrack stacks play our studio 48 kHz stereo
      * WAVs at half speed; ExoPlayer + this boring format stays realtime.
      */
-    const val PREVIEW_SAMPLE_RATE = 44_100
+    const val PREVIEW_SAMPLE_RATE = AudioSpec.PREVIEW_SAMPLE_RATE_HZ
 
     /** Renders a short, representative preview excerpt (classics are capped; loops play whole). */
     fun renderPreview(song: TrendingSong, outFile: File): Boolean {
@@ -366,7 +367,7 @@ object TrendingLoops {
         fadeEdges: Boolean,
         maxBeats: Double = Double.POSITIVE_INFINITY,
     ): Boolean = runCatching {
-        val rate = 48_000
+        val rate = AudioSpec.SAMPLE_RATE_HZ
         val beatSec = 60.0 / song.tempoBpm.coerceAtLeast(30)
         val capped = maxBeats < classicTotalBeats(classic)
         val totalBeatsRendered = min(classicTotalBeats(classic), maxBeats)
@@ -469,7 +470,7 @@ object TrendingLoops {
      *  [fadeEdges] applies the gentle start/end fades the studio expects; the
      *  Trending preview passes false so the seamless loop has no volume dip. */
     private fun renderLoop(song: TrendingSong, outFile: File, fadeEdges: Boolean): Boolean = runCatching {
-        val rate = 48_000
+        val rate = AudioSpec.SAMPLE_RATE_HZ
         val beatSec = 60.0 / song.tempoBpm.coerceIn(40, 180)
         val total = (BARS * 4 * beatSec * rate).toInt().coerceAtLeast(rate)
         val tonic = tonicHz(song.keyName)
@@ -622,7 +623,7 @@ object TrendingLoops {
         val bytes = stereo48.readBytes()
         if (bytes.size <= 44) return false
         val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        if (bb.getInt(24) != 48_000 || bb.getShort(22).toInt() != 2) return false
+        if (bb.getInt(24) != AudioSpec.SAMPLE_RATE_HZ || bb.getShort(22).toInt() != 2) return false
         val frames = (bytes.size - 44) / 4
         val mono = FloatArray(frames)
         var o = 44
@@ -632,7 +633,7 @@ object TrendingLoops {
             mono[i] = ((l + r) * 0.5f).coerceIn(-1f, 1f)
             o += 4
         }
-        val outFrames = ((frames.toLong() * PREVIEW_SAMPLE_RATE) / 48_000L).toInt().coerceAtLeast(1)
+        val outFrames = ((frames.toLong() * PREVIEW_SAMPLE_RATE) / AudioSpec.SAMPLE_RATE_HZ.toLong()).toInt().coerceAtLeast(1)
         val resampled = FloatArray(outFrames)
         val scale = (frames - 1).toDouble().coerceAtLeast(1.0) / (outFrames - 1).coerceAtLeast(1).toDouble()
         for (i in 0 until outFrames) {

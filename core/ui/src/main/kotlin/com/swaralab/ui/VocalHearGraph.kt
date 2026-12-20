@@ -1,5 +1,6 @@
 package com.swaralab.ui
 
+import com.swaralab.domain.audio.VoiceGym
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -63,14 +64,14 @@ fun VocalHearGraph(
     val pitchTone = when {
         !hasPitch -> SwaraColors.Gold
         abs(readout.cents) <= 12 -> SwaraColors.Teal
-        abs(readout.cents) <= 35 -> SwaraColors.Gold
+        abs(readout.cents) <= VoiceGym.DEFAULT_TOLERANCE_CENTS -> SwaraColors.Gold
         else -> SwaraColors.Clay
     }
     val tuningLabel = when {
         !hasPitch -> if (readout.active) "Hearing the mix" else "Tap Hear mix, then watch the wave"
         abs(readout.cents) <= 12 -> "In tune"
-        abs(readout.cents) <= 35 && readout.cents < 0 -> "A little low"
-        abs(readout.cents) <= 35 -> "A little high"
+        abs(readout.cents) <= VoiceGym.DEFAULT_TOLERANCE_CENTS && readout.cents < 0 -> "A little low"
+        abs(readout.cents) <= VoiceGym.DEFAULT_TOLERANCE_CENTS -> "A little high"
         readout.cents < 0 -> "Low · lift the note"
         else -> "High · ease the note"
     }
