@@ -62,20 +62,10 @@ tasks.matching { it.name == "bundleRelease" }.configureEach {
 
 android {
     namespace = "com.swaralab.app"
-    compileSdk = libs.versions.compileSdk.get().toInt()
     defaultConfig {
         applicationId = "com.swaralab.app"
-        minSdk = libs.versions.minSdk.get().toInt()
-        targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = appVersionCode
         versionName = appVersionName
-    }
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    buildFeatures {
-        compose = true
     }
     signingConfigs {
         if (keystorePropertiesFile.exists()) {
@@ -118,17 +108,12 @@ dependencies {
     implementation(project(":feature:publish"))
     implementation(project(":feature:account"))
     implementation(platform(libs.compose.bom))
-    implementation(libs.compose.ui)
-    implementation(libs.compose.foundation)
-    implementation(libs.compose.material3)
-    implementation(libs.activity.compose)
-    implementation(libs.lifecycle.viewmodel.compose)
-    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.bundles.compose)
+    implementation(libs.bundles.compose.screen)
     implementation(libs.navigation.compose)
-    implementation(libs.coroutines.android)
     implementation(libs.media3.exoplayer)
     implementation(libs.splashscreen)
-    implementation("androidx.core:core-ktx:1.16.0")
+    implementation(libs.core.ktx)
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
 }
