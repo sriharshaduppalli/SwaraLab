@@ -3,9 +3,22 @@ package com.swaralab.session
 import com.swaralab.domain.port.BoothProfile
 import com.swaralab.domain.port.OpenSessionPointer
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Properties
 
+/**
+ * In-memory cached settings backed by a properties file on disk.
+ * Eliminates repeated main-thread disk parses during frame-1 startup and Compose recompositions,
+ * while persisting mutations atomically so concurrent readers never observe a partial write.
+ */
 class FileAppSettings(private val file: File) : BoothProfile, OpenSessionPointer {
+    private val lock = Any()
+    private var loaded = false
+    private var cachedLastModified = -1L
+    private val cache = Properties()
+
     fun uiLanguage(): String = property("uiLanguage", "en")
 
     fun themeId(): String = property("themeId", "raga")
@@ -44,8 +57,10 @@ class FileAppSettings(private val file: File) : BoothProfile, OpenSessionPointer
     override fun bio(): String = property("singerBio", "")
 
     override fun setProfile(name: String, bio: String) {
-        setProperty("singerName", name.trim())
-        setProperty("singerBio", bio.trim())
+        setProperties(
+            "singerName" to name.trim(),
+            "singerBio" to bio.trim(),
+        )
     }
 
     override fun activitySeenAt(): Long = property("boothSeenAt", "0").toLongOrNull() ?: 0L
@@ -62,24 +77,51 @@ class FileAppSettings(private val file: File) : BoothProfile, OpenSessionPointer
 
     override fun playheadMs(): Long = property("lastPlayheadMs", "0").toLongOrNull()?.coerceAtLeast(0L) ?: 0L
 
-    private fun property(key: String, fallback: String): String {
-        if (!file.isFile) return fallback
-        return runCatching {
-            val props = Properties()
-            file.inputStream().use { props.load(it) }
-            props.getProperty(key, fallback)
-        }.getOrDefault(fallback)
+    private fun ensureLoadedLocked() {
+        if (loaded) return
+        loaded = true
+        if (!file.isFile) return
+        runCatching {
+            file.inputStream().buffered().use { cache.load(it) }
+            cachedLastModified = file.lastModified()
+        }
+    }
+
+    private fun property(key: String, fallback: String): String = synchronized(lock) {
+        ensureLoadedLocked()
+        cache.getProperty(key, fallback)
     }
 
     private fun setProperty(key: String, value: String) = setProperties(key to value)
 
-    private fun setProperties(vararg pairs: Pair<String, String>) {
-        file.parentFile?.mkdirs()
-        val props = Properties()
-        if (file.isFile) {
-            file.inputStream().use { props.load(it) }
+    private fun setProperties(vararg pairs: Pair<String, String>) = synchronized(lock) {
+        ensureLoadedLocked()
+        var changed = false
+        for ((key, value) in pairs) {
+            if (cache.getProperty(key) != value) {
+                cache.setProperty(key, value)
+                changed = true
+            }
         }
-        pairs.forEach { (key, value) -> props.setProperty(key, value) }
-        file.outputStream().use { props.store(it, "SwaraLab app settings") }
+        if (!changed && file.isFile) return@synchronized
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile ?: File("."), "${file.name}.tmp")
+        runCatching {
+            tmp.outputStream().buffered().use { cache.store(it, "SwaraLab app settings") }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            cachedLastModified = file.lastModified()
+        }.onFailure {
+            runCatching { tmp.delete() }
+            file.outputStream().buffered().use { cache.store(it, "SwaraLab app settings") }
+        }
     }
 }

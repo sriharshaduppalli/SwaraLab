@@ -65,10 +65,17 @@ object VocalMixProcessor {
         if (chain.thicken > 0.04f) {
             thicken(samples, sampleRate, chain.thicken)
         }
-        val dry = samples.copyOf()
         val wet = chain.effectAmount.coerceIn(0f, 1f)
-        if (chain.delay > 0.01f && wet > 0.01f) addDelay(samples, dry, sampleRate, chain.delay * wet)
-        if (chain.reverb > 0.01f && wet > 0.01f) addReverb(samples, dry, sampleRate, chain.reverb * wet)
+        val wantDelay = chain.delay > 0.01f && wet > 0.01f
+        val wantReverb = chain.reverb > 0.01f && wet > 0.01f
+        if (wantDelay || wantReverb) {
+            addDelayAndReverbInPlace(
+                samples = samples,
+                sampleRate = sampleRate,
+                delayAmount = if (wantDelay) chain.delay * wet else 0f,
+                reverbAmount = if (wantReverb) chain.reverb * wet else 0f,
+            )
+        }
         if (denoise > 0.02f) suppressResidualHiss(samples, sampleRate, denoise)
         if (gateAmt > 0.02f) gateGaps(samples, (gateAmt * 0.72f).coerceIn(0.12f, 0.82f))
         if (gateAmt > 0.08f) tameKnocks(samples, sampleRate)
@@ -230,6 +237,11 @@ object VocalMixProcessor {
         }
     }
 
+    private val HANN_1024 = FloatArray(1024) { i ->
+        (0.5f * (1.0 - cos(2.0 * PI * i / 1023.0)).toFloat())
+    }
+    private val HANN_SQ_1024 = FloatArray(1024) { i -> HANN_1024[i] * HANN_1024[i] }
+
     private fun spectralDenoise(samples: FloatArray, sampleRate: Int, amount: Float) {
         val n = 1024
         if (samples.size < n * 2) {
@@ -237,67 +249,102 @@ object VocalMixProcessor {
             return
         }
         val hop = 256
-        val window = FloatArray(n) { i -> (0.5f * (1.0 - cos(2.0 * PI * i / (n - 1))).toFloat()) }
+        val window = HANN_1024
+        val windowSq = HANN_SQ_1024
+        val halfBins = n / 2 + 1
         val frameCount = 1 + (samples.size - n) / hop
-        val re = FloatArray(n)
-        val im = FloatArray(n)
-        val mag = Array(frameCount) { FloatArray(n / 2 + 1) }
-        val phase = Array(frameCount) { FloatArray(n / 2 + 1) }
+
+        // Pass 1: time-domain windowed RMS per frame (zero FFTs) to identify the quietest 8% frames.
         val rms = FloatArray(frameCount)
         for (f in 0 until frameCount) {
             val start = f * hop
             var energy = 0.0
             for (i in 0 until n) {
                 val x = samples[start + i] * window[i]
-                re[i] = x
-                im[i] = 0f
                 energy += x * x
             }
             rms[f] = sqrt(energy / n).toFloat()
-            RealFft.forward(re, im)
-            for (k in 0..n / 2) {
-                mag[f][k] = sqrt(re[k] * re[k] + im[k] * im[k])
-                phase[f][k] = kotlin.math.atan2(im[k], re[k])
-            }
         }
         val ranked = rms.copyOf().apply { sort() }
         val noiseCut = ranked[(ranked.size * 0.08f).toInt().coerceIn(0, ranked.lastIndex)]
         val quietLimit = max(noiseCut * 1.05f, 1e-6f).coerceAtMost(0.032f)
-        val noise = FloatArray(n / 2 + 1)
+
+        // Pass 2: run forward FFT only on quiet noise-floor frames (~8% of total frames).
+        val re = FloatArray(n)
+        val im = FloatArray(n)
+        val noise = FloatArray(halfBins)
         var noiseFrames = 0
         for (f in 0 until frameCount) {
             if (rms[f] <= quietLimit) {
+                val start = f * hop
+                for (i in 0 until n) {
+                    re[i] = samples[start + i] * window[i]
+                    im[i] = 0f
+                }
+                RealFft.forward(re, im)
                 noiseFrames += 1
-                for (k in noise.indices) noise[k] += mag[f][k]
+                for (k in 0 until halfBins) {
+                    noise[k] += sqrt(re[k] * re[k] + im[k] * im[k])
+                }
             }
         }
         if (noiseFrames == 0) {
-            for (k in noise.indices) {
+            for (k in 0 until halfBins) {
                 val hz = k * sampleRate / n.toFloat()
                 noise[k] = if (hz > 4_000f) 0.0016f else 0.0007f
             }
             noiseFrames = 1
         }
-        for (k in noise.indices) noise[k] /= noiseFrames.toFloat()
+        val invNoiseFrames = 1f / noiseFrames.toFloat()
+        for (k in 0 until halfBins) noise[k] *= invNoiseFrames
 
+        // Pass 3: streaming frame-by-frame spectral gain + 2048-sample circular overlap-add ring.
+        // Scaling (re[k], im[k]) directly by the real gain preserves exact phase without any
+        // atan2/cos/sin calls and avoids allocating mag[frameCount][513] + phase[frameCount][513].
         val alpha = 1.85f + amount * 3.1f
         val floor = (0.010f - amount * 0.006f).coerceIn(0.0025f, 0.010f)
         val rumbleBins = ((90.0 * n) / sampleRate).toInt().coerceAtLeast(1)
         val hissBin = ((4_200.0 * n) / sampleRate).toInt()
         val airBin = ((7_500.0 * n) / sampleRate).toInt()
-        val prevGain = FloatArray(n / 2 + 1) { 1f }
-        val rawGain = FloatArray(n / 2 + 1)
-        val smoothGain = FloatArray(n / 2 + 1)
+        val prevGain = FloatArray(halfBins) { 1f }
+        val rawGain = FloatArray(halfBins)
+
+        val ringSize = 2048
+        val ringMask = ringSize - 1
+        val ringOverlap = FloatArray(ringSize)
+        val ringWeight = FloatArray(ringSize)
+        var flushedUntil = 0
+
         for (f in 0 until frameCount) {
+            val start = f * hop
+            // Any sample before `start` will never be touched by frame `f` or later frames,
+            // so we can write completed denoised samples back into `samples` in place.
+            while (flushedUntil < start) {
+                val slot = flushedUntil and ringMask
+                val w = ringWeight[slot]
+                if (w > 1e-5f) {
+                    samples[flushedUntil] = ringOverlap[slot] / w
+                }
+                ringOverlap[slot] = 0f
+                ringWeight[slot] = 0f
+                flushedUntil += 1
+            }
+
+            for (i in 0 until n) {
+                re[i] = samples[start + i] * window[i]
+                im[i] = 0f
+            }
+            RealFft.forward(re, im)
+
             val speech = rms[f] / (quietLimit + 1e-8f)
             val frameGate = if (speech < 1.65f) {
                 (speech / 1.65f).pow(2.2f + amount * 0.6f).coerceIn(0.04f, 1f)
             } else {
                 1f
             }
-            for (k in mag[f].indices) {
+            for (k in 0 until halfBins) {
                 val nMag = noise[k]
-                val sMag = mag[f][k]
+                val sMag = sqrt(re[k] * re[k] + im[k] * im[k])
                 val binAlpha = when {
                     k >= airBin -> alpha * 1.45f
                     k >= hissBin -> alpha * 1.22f
@@ -310,9 +357,8 @@ object VocalMixProcessor {
                 if (k >= airBin) gain *= 1f - amount * 0.18f
                 rawGain[k] = (gain * frameGate).coerceIn(0.002f, 1f)
             }
-            // Smooth noise-dominated bins across frequency & time to prevent "musical noise" chirps while keeping vocal harmonics untouched
-            val lastK = rawGain.lastIndex
-            for (k in rawGain.indices) {
+            val lastK = halfBins - 1
+            for (k in 0 until halfBins) {
                 val g = rawGain[k]
                 val smoothed = if (g >= 0.42f) {
                     g
@@ -324,37 +370,33 @@ object VocalMixProcessor {
                     }
                     if (f == 0) adj else 0.25f * prevGain[k] + 0.75f * adj
                 }
-                smoothGain[k] = smoothed
                 prevGain[k] = smoothed
-                mag[f][k] = mag[f][k] * smoothed.coerceIn(0.002f, 1f)
+                val applied = smoothed.coerceIn(0.002f, 1f)
+                re[k] *= applied
+                im[k] *= applied
             }
-        }
-
-        val overlap = FloatArray(samples.size)
-        val weight = FloatArray(samples.size)
-        for (f in 0 until frameCount) {
-            re[0] = mag[f][0]
             im[0] = 0f
-            if (n / 2 < re.size) {
-                re[n / 2] = mag[f][n / 2]
-                im[n / 2] = 0f
-            }
+            im[n / 2] = 0f
             for (k in 1 until n / 2) {
-                re[k] = (mag[f][k] * kotlin.math.cos(phase[f][k]))
-                im[k] = (mag[f][k] * kotlin.math.sin(phase[f][k]))
                 re[n - k] = re[k]
                 im[n - k] = -im[k]
             }
             RealFft.inverse(re, im)
-            val start = f * hop
             for (i in 0 until n) {
-                overlap[start + i] += re[i] * window[i]
-                weight[start + i] += window[i] * window[i]
+                val slot = (start + i) and ringMask
+                ringOverlap[slot] += re[i] * window[i]
+                ringWeight[slot] += windowSq[i]
             }
         }
-        for (i in samples.indices) {
-            val w = weight[i]
-            samples[i] = if (w > 1e-5f) overlap[i] / w else samples[i]
+
+        val endLimit = ((frameCount - 1) * hop + n).coerceAtMost(samples.size)
+        while (flushedUntil < endLimit) {
+            val slot = flushedUntil and ringMask
+            val w = ringWeight[slot]
+            if (w > 1e-5f) {
+                samples[flushedUntil] = ringOverlap[slot] / w
+            }
+            flushedUntil += 1
         }
     }
 
@@ -363,29 +405,67 @@ object VocalMixProcessor {
     }
 
     private fun tameKnocks(samples: FloatArray, sampleRate: Int) {
-        if (samples.size < 64) return
+        val total = samples.size
+        if (total < 64) return
         val hole = (sampleRate * 0.048).toInt().coerceAtLeast(8)
+        val halfHole = hole / 2
         val ctx = (sampleRate * 0.12).toInt().coerceAtLeast(hole * 2)
-        val energy = DoubleArray(samples.size + 1)
-        for (i in samples.indices) {
-            energy[i + 1] = energy[i] + samples[i] * samples[i]
+
+        // O(1)-memory sliding dual-window energy tracker instead of DoubleArray(samples.size + 1).
+        // Initial window at i = 0: left = [0, 0), right = [min(halfHole, total), min(ctx, total)).
+        var leftSum = 0.0
+        var rightSum = 0.0
+        val initR0 = halfHole.coerceAtMost(total)
+        val initR1 = ctx.coerceAtMost(total)
+        for (j in initR0 until initR1) {
+            val s = samples[j].toDouble()
+            rightSum += s * s
         }
-        for (i in samples.indices) {
-            val a = abs(samples[i])
-            if (a < 0.10f) continue
-            val left0 = (i - ctx).coerceAtLeast(0)
-            val left1 = (i - hole / 2).coerceAtLeast(0)
-            val right0 = (i + hole / 2).coerceAtMost(samples.size)
-            val right1 = (i + ctx).coerceAtMost(samples.size)
-            val count = (left1 - left0) + (right1 - right0)
-            if (count < 32) continue
-            val local = sqrt(
-                ((energy[left1] - energy[left0]) + (energy[right1] - energy[right0])) / count,
-            ).toFloat()
-            if (local < 0.115f) {
-                // Monotonic soft-knee transient attenuation in quiet gaps
-                val compressedMag = 0.06f + 0.05f * (a - 0.10f)
-                samples[i] *= (compressedMag / a).coerceIn(0.03f, 0.45f)
+        // Snapshot unmodified squared values inside a tiny circular history of size (ctx + 1)
+        // so attenuating samples[i] in place never alters leftSum for subsequent indices!
+        val histCap = ctx + 2
+        val origSqRing = FloatArray(histCap)
+        for (i in 0 until total) {
+            val cur = samples[i]
+            origSqRing[i % histCap] = cur * cur
+            val a = abs(cur)
+            if (a >= 0.10f) {
+                val left0 = (i - ctx).coerceAtLeast(0)
+                val left1 = (i - halfHole).coerceAtLeast(0)
+                val right0 = (i + halfHole).coerceAtMost(total)
+                val right1 = (i + ctx).coerceAtMost(total)
+                val count = (left1 - left0) + (right1 - right0)
+                if (count >= 32) {
+                    val sumEnergy = (leftSum + rightSum).coerceAtLeast(0.0)
+                    val local = sqrt(sumEnergy / count).toFloat()
+                    if (local < 0.115f) {
+                        val compressedMag = 0.06f + 0.05f * (a - 0.10f)
+                        samples[i] = cur * (compressedMag / a).coerceIn(0.03f, 0.45f)
+                    }
+                }
+            }
+            // Advance i -> i + 1:
+            // left window shifts from [max(0, i - ctx), max(0, i - halfHole))
+            //                     to [max(0, i + 1 - ctx), max(0, i + 1 - halfHole))
+            val addLeftIdx = i - halfHole
+            if (addLeftIdx >= 0) {
+                leftSum += origSqRing[addLeftIdx % histCap]
+            }
+            val remLeftIdx = i - ctx
+            if (remLeftIdx >= 0) {
+                leftSum -= origSqRing[remLeftIdx % histCap]
+            }
+            // right window shifts from [min(total, i + halfHole), min(total, i + ctx))
+            //                      to [min(total, i + 1 + halfHole), min(total, i + 1 + ctx))
+            val addRightIdx = i + ctx
+            if (addRightIdx < total) {
+                val s = samples[addRightIdx].toDouble()
+                rightSum += s * s
+            }
+            val remRightIdx = i + halfHole
+            if (remRightIdx < total) {
+                val s = samples[remRightIdx].toDouble()
+                rightSum -= s * s
             }
         }
     }
@@ -540,71 +620,96 @@ object VocalMixProcessor {
         }
     }
 
-    private fun addDelay(wet: FloatArray, dry: FloatArray, sampleRate: Int, amount: Float) {
-        val delay = (sampleRate * 0.168).toInt().coerceAtLeast(1)
-        val mix = amount * 0.32f
-        val fb = amount * 0.18f
-        val echo = FloatArray(wet.size)
-        for (i in dry.indices) {
-            val delayed = if (i >= delay) echo[i - delay] else 0f
-            echo[i] = dry[i] * 0.15f + delayed * fb
-            wet[i] += delayed * mix
-        }
-    }
+    private fun addDelayAndReverbInPlace(
+        samples: FloatArray,
+        sampleRate: Int,
+        delayAmount: Float,
+        reverbAmount: Float,
+    ) {
+        if (samples.isEmpty()) return
+        val useDelay = delayAmount > 0.001f
+        val useReverb = reverbAmount > 0.005f
+        if (!useDelay && !useReverb) return
 
-    private fun addReverb(wet: FloatArray, dry: FloatArray, sampleRate: Int, amount: Float) {
-        if (dry.isEmpty() || amount <= 0.005f) return
+        // Circular echo buffer (~168 ms) replaces allocating echo = FloatArray(samples.size).
+        val delaySamples = (sampleRate * 0.168).toInt().coerceAtLeast(1)
+        val delayMix = delayAmount * 0.32f
+        val delayFb = delayAmount * 0.18f
+        val echoRing = if (useDelay) FloatArray(delaySamples) else FloatArray(0)
+        var echoIdx = 0
+
+        // Circular pre-delay history (~22 ms) eliminates dry = samples.copyOf().
         val preDelay = (sampleRate * 0.022).toInt().coerceAtLeast(1)
+        val preRing = if (useReverb) FloatArray(preDelay) else FloatArray(0)
+        var preIdx = 0
+
         val combDelays = intArrayOf(
             (sampleRate * 0.0297).toInt().coerceAtLeast(1),
             (sampleRate * 0.0371).toInt().coerceAtLeast(1),
             (sampleRate * 0.0411).toInt().coerceAtLeast(1),
             (sampleRate * 0.0437).toInt().coerceAtLeast(1),
         )
-        val combBuffers = Array(combDelays.size) { idx -> FloatArray(combDelays[idx]) }
+        val combBuffers = if (useReverb) Array(combDelays.size) { idx -> FloatArray(combDelays[idx]) } else emptyArray()
         val combIndices = IntArray(combDelays.size)
         val combFilterStates = FloatArray(combDelays.size)
-        val feedback = (0.48f + amount * 0.24f).coerceIn(0.42f, 0.74f)
+        val feedback = (0.48f + reverbAmount * 0.24f).coerceIn(0.42f, 0.74f)
         val damp = 0.32f
 
         val apDelay1 = (sampleRate * 0.0050).toInt().coerceAtLeast(1)
         val apDelay2 = (sampleRate * 0.0017).toInt().coerceAtLeast(1)
-        val apBuf1 = FloatArray(apDelay1)
-        val apBuf2 = FloatArray(apDelay2)
+        val apBuf1 = if (useReverb) FloatArray(apDelay1) else FloatArray(0)
+        val apBuf2 = if (useReverb) FloatArray(apDelay2) else FloatArray(0)
         var apIdx1 = 0
         var apIdx2 = 0
 
         val hpMud = Biquad.highPass(sampleRate, 185.0)
         val lpWarm = Biquad.lowPass(sampleRate, 4_200.0)
-        val mix = amount * 0.26f
+        val reverbMix = reverbAmount * 0.26f
 
-        for (i in dry.indices) {
-            val srcIdx = i - preDelay
-            val input = if (srcIdx >= 0) hpMud.process(dry[srcIdx]) * 0.25f else 0f
-            var sum = 0f
-            for (c in combDelays.indices) {
-                val buf = combBuffers[c]
-                val idx = combIndices[c]
-                val delayed = buf[idx]
-                val filtered = delayed * (1f - damp) + combFilterStates[c] * damp
-                combFilterStates[c] = filtered
-                buf[idx] = input + filtered * feedback
-                combIndices[c] = if (idx + 1 >= buf.size) 0 else idx + 1
-                sum += delayed
+        for (i in samples.indices) {
+            val drySample = samples[i]
+            var wetAdd = 0f
+
+            if (useDelay) {
+                val delayed = if (i >= delaySamples) echoRing[echoIdx] else 0f
+                echoRing[echoIdx] = drySample * 0.15f + delayed * delayFb
+                echoIdx += 1
+                if (echoIdx >= delaySamples) echoIdx = 0
+                wetAdd += delayed * delayMix
             }
-            // All-pass diffuser 1
-            val bufOut1 = apBuf1[apIdx1]
-            val apOut1 = -sum * 0.5f + bufOut1
-            apBuf1[apIdx1] = sum + bufOut1 * 0.5f
-            apIdx1 = if (apIdx1 + 1 >= apDelay1) 0 else apIdx1 + 1
 
-            // All-pass diffuser 2
-            val bufOut2 = apBuf2[apIdx2]
-            val apOut2 = -apOut1 * 0.5f + bufOut2
-            apBuf2[apIdx2] = apOut1 + bufOut2 * 0.5f
-            apIdx2 = if (apIdx2 + 1 >= apDelay2) 0 else apIdx2 + 1
+            if (useReverb) {
+                val preDelayed = if (i >= preDelay) preRing[preIdx] else 0f
+                preRing[preIdx] = drySample
+                preIdx += 1
+                if (preIdx >= preDelay) preIdx = 0
 
-            wet[i] += lpWarm.process(apOut2) * mix
+                val input = if (i >= preDelay) hpMud.process(preDelayed) * 0.25f else 0f
+                var sum = 0f
+                for (c in combDelays.indices) {
+                    val buf = combBuffers[c]
+                    val idx = combIndices[c]
+                    val delayed = buf[idx]
+                    val filtered = delayed * (1f - damp) + combFilterStates[c] * damp
+                    combFilterStates[c] = filtered
+                    buf[idx] = input + filtered * feedback
+                    combIndices[c] = if (idx + 1 >= buf.size) 0 else idx + 1
+                    sum += delayed
+                }
+                val bufOut1 = apBuf1[apIdx1]
+                val apOut1 = -sum * 0.5f + bufOut1
+                apBuf1[apIdx1] = sum + bufOut1 * 0.5f
+                apIdx1 = if (apIdx1 + 1 >= apDelay1) 0 else apIdx1 + 1
+
+                val bufOut2 = apBuf2[apIdx2]
+                val apOut2 = -apOut1 * 0.5f + bufOut2
+                apBuf2[apIdx2] = apOut1 + bufOut2 * 0.5f
+                apIdx2 = if (apIdx2 + 1 >= apDelay2) 0 else apIdx2 + 1
+
+                wetAdd += lpWarm.process(apOut2) * reverbMix
+            }
+
+            samples[i] = drySample + wetAdd
         }
     }
 
@@ -644,44 +749,67 @@ object VocalMixProcessor {
         val frame = 1024
         if (samples.size < frame * 2) return
         val scale = MusicalKeys.scaleForKey(keyName, mode)
-        if (scale.isEmpty()) return
-        val out = FloatArray(samples.size)
-        val weight = FloatArray(samples.size)
-        val window = FloatArray(frame) { i -> (0.5f * (1.0 - cos(2.0 * PI * i / (frame - 1))).toFloat()) }
+        val degrees = scale.map { it.hz }.filter { it > 1f }.toFloatArray()
+        if (degrees.isEmpty()) return
+
+        val window = HANN_1024
+        val slice = FloatArray(frame)
+        val ringSize = 2048
+        val ringMask = ringSize - 1
+        val ringOut = FloatArray(ringSize)
+        val ringWeight = FloatArray(ringSize)
+        var flushedUntil = 0
+
         val centsLimit = 28.0 + speed.coerceIn(0f, 1f) * 55.0
         val ratioLimit = 0.03f + speed.coerceIn(0f, 1f) * 0.03f
         val half = frame * 0.5f
+        val invLn2 = 1.0 / kotlin.math.ln(2.0)
         var smoothedRatio = 1f
         var pos = 0
         while (pos + frame <= samples.size) {
-            val slice = FloatArray(frame) { i -> samples[pos + i] }
+            while (flushedUntil < pos) {
+                val slot = flushedUntil and ringMask
+                val w = ringWeight[slot]
+                if (w > 1e-4f) {
+                    samples[flushedUntil] = ringOut[slot] / w
+                }
+                ringOut[slot] = 0f
+                ringWeight[slot] = 0f
+                flushedUntil += 1
+            }
+
+            System.arraycopy(samples, pos, slice, 0, frame)
             val hz = VocalSignalAnalyzer.detectPitchHz(slice, frame, sampleRate)
             var targetRatio = 1f
             if (hz > 70f) {
-                val target = nearestScaleHz(hz, scale)
-                val cents = (1200.0 * kotlin.math.ln((hz / target).toDouble()) / kotlin.math.ln(2.0))
+                val target = nearestDegreeHz(hz, degrees)
+                val cents = (1200.0 * kotlin.math.ln((hz / target).toDouble()) * invLn2)
                     .coerceIn(-centsLimit, centsLimit)
                 val correctCents = -cents * strength.coerceIn(0f, 1f)
                 targetRatio = 2.0.pow(correctCents / 1200.0).toFloat().coerceIn(1f - ratioLimit, 1f + ratioLimit)
             }
             smoothedRatio = 0.65f * smoothedRatio + 0.35f * targetRatio
             for (i in 0 until frame) {
-                val dest = pos + i
-                if (dest < out.size) {
-                    val srcPos = ((i - half) * smoothedRatio + half).coerceIn(0f, (frame - 1).toFloat())
-                    val idx0 = srcPos.toInt().coerceIn(0, frame - 1)
-                    val idx1 = (idx0 + 1).coerceAtMost(frame - 1)
-                    val frac = srcPos - idx0
-                    val interp = slice[idx0] * (1f - frac) + slice[idx1] * frac
-                    out[dest] += interp * window[i]
-                    weight[dest] += window[i]
-                }
+                val slot = (pos + i) and ringMask
+                val srcPos = ((i - half) * smoothedRatio + half).coerceIn(0f, (frame - 1).toFloat())
+                val idx0 = srcPos.toInt().coerceIn(0, frame - 1)
+                val idx1 = (idx0 + 1).coerceAtMost(frame - 1)
+                val frac = srcPos - idx0
+                val interp = slice[idx0] * (1f - frac) + slice[idx1] * frac
+                val w = window[i]
+                ringOut[slot] += interp * w
+                ringWeight[slot] += w
             }
             pos += hop
         }
-        for (i in samples.indices) {
-            val w = weight[i]
-            if (w > 1e-4f) samples[i] = out[i] / w
+        val endLimit = (pos - hop + frame).coerceIn(0, samples.size)
+        while (flushedUntil < endLimit) {
+            val slot = flushedUntil and ringMask
+            val w = ringWeight[slot]
+            if (w > 1e-4f) {
+                samples[flushedUntil] = ringOut[slot] / w
+            }
+            flushedUntil += 1
         }
     }
 
@@ -727,28 +855,35 @@ object VocalMixProcessor {
         }
     }
 
+    private fun fastTanhPos(x: Float): Float {
+        if (x >= 3f) return 1f
+        val x2 = x * x
+        return x * (27f + x2) / (27f + 9f * x2)
+    }
+
     private fun softLimitSample(sample: Float, ceiling: Float): Float {
         val knee = ceiling * 0.90f
         val mag = abs(sample)
         if (mag <= knee) return sample
         val sign = if (sample >= 0f) 1f else -1f
         val span = (ceiling - knee).coerceAtLeast(1e-4f)
-        val compressed = knee + span * kotlin.math.tanh(((mag - knee) / span).toDouble()).toFloat()
+        val compressed = knee + span * fastTanhPos((mag - knee) / span)
         return (sign * compressed).coerceIn(-ceiling, ceiling)
     }
 
-    private fun nearestScaleHz(hz: Float, scale: List<ScaleTargetNote>): Float {
-        val degrees = scale.map { it.hz }.filter { it > 1f }
+    private fun nearestDegreeHz(hz: Float, degrees: FloatArray): Float {
         if (degrees.isEmpty()) return hz
-        var best = degrees.first()
-        var bestCents = 10_000.0
+        var best = degrees[0]
+        var bestRatioDiff = Double.MAX_VALUE
         var octave = 0.25f
         while (octave <= 8f) {
             for (degree in degrees) {
                 val candidate = degree * octave
-                val cents = abs(1200.0 * kotlin.math.ln((hz / candidate).toDouble()) / kotlin.math.ln(2.0))
-                if (cents < bestCents) {
-                    bestCents = cents
+                // Minimize |ln(hz / candidate)| without calling ln() in the inner loop:
+                // since both hz > 0 and candidate > 0, max(a/b, b/a) is strictly monotonic with |ln(a/b)|!
+                val ratio = if (hz >= candidate) (hz / candidate).toDouble() else (candidate / hz).toDouble()
+                if (ratio < bestRatioDiff) {
+                    bestRatioDiff = ratio
                     best = candidate
                 }
             }

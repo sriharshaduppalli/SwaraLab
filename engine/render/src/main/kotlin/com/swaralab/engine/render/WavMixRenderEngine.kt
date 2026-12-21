@@ -25,12 +25,14 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.lang.ref.SoftReference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * Mixes all unmuted vocal parts with the imported backing track (MP3/M4A/WAV/OGG),
@@ -41,6 +43,22 @@ import kotlin.math.pow
 class WavMixRenderEngine(
     private val projectsRoot: File,
 ) : RenderEngine {
+    private enum class StemRetention {
+        MASTER_ONLY,
+        VOCALS_ONLY,
+        BACKING_ONLY,
+        ALL_STEMS,
+    }
+
+    private data class WarpedBackingEntry(
+        val key: String,
+        val leftPcm16: ShortArray,
+        val rightPcm16: ShortArray,
+    )
+
+    @Volatile
+    private var cachedWarpedBacking: SoftReference<WarpedBackingEntry>? = null
+
     override suspend fun export(
         document: SessionDocument,
         request: ExportRequest,
@@ -62,10 +80,24 @@ class WavMixRenderEngine(
             val targetSampleRate = AudioSpec.SAMPLE_RATE_HZ
             onProgress(0.05f)
 
-            val rawStereo = renderStereo(exportDocument, sessionFolder, targetSampleRate)
-                ?: return@withContext ExportResult.Waiting(
-                    "Record at least one vocal take on the Sing stage before mixing.",
-                )
+            val retention = when (request.kind) {
+                ExportKind.VOCALS -> StemRetention.VOCALS_ONLY
+                ExportKind.BACKING -> StemRetention.BACKING_ONLY
+                ExportKind.STEMS -> StemRetention.ALL_STEMS
+                ExportKind.MIX,
+                ExportKind.COMPACT,
+                ExportKind.VIDEO,
+                ExportKind.LYRIC_VIDEO,
+                -> StemRetention.MASTER_ONLY
+            }
+            val rawStereo = renderStereo(
+                document = exportDocument,
+                sessionFolder = sessionFolder,
+                targetSampleRate = targetSampleRate,
+                retention = retention,
+            ) ?: return@withContext ExportResult.Waiting(
+                "Record at least one vocal take on the Sing stage before mixing.",
+            )
             val stereo = sliceStereoWindow(rawStereo, targetSampleRate, request.clipStartMs, request.clipDurationMs)
             onProgress(0.45f)
 
@@ -74,10 +106,12 @@ class WavMixRenderEngine(
                 .replace(Regex("[^a-z0-9]+"), "-")
                 .trim('-')
                 .ifBlank { "song" }
-            val durationMs = ((stereo.left.size * 1000L) / targetSampleRate).coerceAtLeast(1L)
-            val downmix = FloatArray(stereo.left.size) { i ->
-                (stereo.left[i] + stereo.right[i]) * 0.5f
+            val referenceFrames = when (request.kind) {
+                ExportKind.VOCALS -> stereo.vocalLeft.size
+                ExportKind.BACKING -> stereo.backingLeft?.size ?: stereo.left.size
+                else -> stereo.left.size
             }
+            val durationMs = ((referenceFrames * 1000L) / targetSampleRate).coerceAtLeast(1L)
             when (request.kind) {
                 ExportKind.VOCALS -> {
                     val fileName = "$safeTitle-vocals.wav"
@@ -342,15 +376,37 @@ class WavMixRenderEngine(
         targetSampleRate: Int,
         maxDurationMs: Long = 0L,
         monitor: Boolean = false,
+        retention: StemRetention = StemRetention.MASTER_ONLY,
     ): StereoMix? {
-        val mixed = mixVocalTracks(document, sessionFolder, targetSampleRate)
+        val maxFrames = if (maxDurationMs > 0L) {
+            ((maxDurationMs * targetSampleRate) / 1000L).toInt().coerceAtLeast(1)
+        } else {
+            Int.MAX_VALUE
+        }
+        val mixed = mixVocalTracks(
+            document = document,
+            sessionFolder = sessionFolder,
+            sampleRate = targetSampleRate,
+            maxTimelineFrames = maxFrames,
+        )
         var vocalL = mixed?.first ?: FloatArray(0)
         var vocalR = mixed?.second ?: FloatArray(0)
         if (maxDurationMs > 0L) {
-            val frames = ((maxDurationMs * targetSampleRate) / 1000L).toInt().coerceAtLeast(1)
-            if (vocalL.size > frames) vocalL = vocalL.copyOf(frames)
-            if (vocalR.size > frames) vocalR = vocalR.copyOf(frames)
+            if (vocalL.size > maxFrames) vocalL = vocalL.copyOf(maxFrames)
+            if (vocalR.size > maxFrames) vocalR = vocalR.copyOf(maxFrames)
         }
+        val vocalFrames = min(vocalL.size, vocalR.size)
+        if (retention == StemRetention.VOCALS_ONLY && vocalFrames > 0) {
+            return StereoMix(
+                left = vocalL,
+                right = vocalR,
+                vocalLeft = vocalL,
+                vocalRight = vocalR,
+                backingLeft = null,
+                backingRight = null,
+            )
+        }
+
         val backingTrack = document.tracks.firstOrNull { it.role == TrackRole.BACKING && !it.mute }
         val backingClip = backingTrack?.clips?.lastOrNull()
         var backingL: FloatArray? = null
@@ -358,30 +414,27 @@ class WavMixRenderEngine(
         if (backingTrack != null && backingClip != null) {
             val backingFile = File(sessionFolder, backingClip.sourceRelativePath)
             if (backingFile.isFile) {
-                val decoded = decodeAudioFileToStereo48k(backingFile, targetSampleRate)
-                if (decoded != null) {
-                    val semitones = document.musical.keyShiftSemitones
-                    val tempo = document.musical.playbackRate.coerceIn(0.5f, 1.5f)
-                    val gain = dbToLinear(backingTrack.gainDb)
-                    val pan = backingTrack.pan.coerceIn(-1f, 1f)
-                    val gL = gain * if (pan <= 0f) 1f else 1f - pan
-                    val gR = gain * if (pan >= 0f) 1f else 1f + pan
-                    backingL = PcmWarp.shiftAndStretch(decoded.first, semitones, tempo)
-                        .also { highPassInPlace(it, targetSampleRate) }
-                    backingR = PcmWarp.shiftAndStretch(decoded.second, semitones, tempo)
-                        .also { highPassInPlace(it, targetSampleRate) }
-                    for (i in backingL.indices) backingL[i] *= gL
-                    for (i in backingR.indices) backingR[i] *= gR
-                    if (maxDurationMs > 0L) {
-                        val frames = ((maxDurationMs * targetSampleRate) / 1000L).toInt()
-                        if (backingL.size > frames) backingL = backingL.copyOf(frames)
-                        if (backingR.size > frames) backingR = backingR.copyOf(frames)
-                    }
+                val semitones = document.musical.keyShiftSemitones
+                val tempo = document.musical.playbackRate.coerceIn(0.5f, 1.5f)
+                val gain = dbToLinear(backingTrack.gainDb)
+                val pan = backingTrack.pan.coerceIn(-1f, 1f)
+                val gL = gain * if (pan <= 0f) 1f else 1f - pan
+                val gR = gain * if (pan >= 0f) 1f else 1f + pan
+                val warped = loadWarpedBacking(
+                    backingFile = backingFile,
+                    targetSampleRate = targetSampleRate,
+                    semitones = semitones,
+                    tempo = tempo,
+                    maxFrames = maxFrames,
+                )
+                if (warped != null) {
+                    val outLen = min(warped.first.size, maxFrames)
+                    backingL = FloatArray(outLen) { i -> warped.first[i] * gL }
+                    backingR = FloatArray(outLen) { i -> warped.second[i] * gR }
                 }
             }
         }
 
-        val vocalFrames = min(vocalL.size, vocalR.size)
         val totalSamples = when {
             backingL != null && vocalFrames > 0 -> {
                 max(vocalFrames, min(backingL.size, vocalFrames + targetSampleRate * 3))
@@ -390,8 +443,26 @@ class WavMixRenderEngine(
             else -> vocalFrames
         }
         if (totalSamples <= 0) return null
-        val masterL = FloatArray(totalSamples)
-        val masterR = FloatArray(totalSamples)
+        if (retention == StemRetention.BACKING_ONLY) {
+            val empty = FloatArray(0)
+            return StereoMix(
+                left = backingL ?: empty,
+                right = backingR ?: empty,
+                vocalLeft = empty,
+                vocalRight = empty,
+                backingLeft = backingL,
+                backingRight = backingR,
+            )
+        }
+
+        // When callers only need the stereo master (MIX, COMPACT, LYRIC_VIDEO, VIDEO, preview),
+        // sum in-place into vocalL/vocalR when lengths match and drop stem references immediately
+        // so long 15-minute kritis hold 2 FloatArrays instead of 6.
+        val reuseVocalBuffers = retention == StemRetention.MASTER_ONLY &&
+            vocalL.size == totalSamples &&
+            vocalR.size == totalSamples
+        val masterL = if (reuseVocalBuffers) vocalL else FloatArray(totalSamples)
+        val masterR = if (reuseVocalBuffers) vocalR else FloatArray(totalSamples)
         val duckLinear = dbToLinear(-abs(document.chain.backingDuckDb))
         var env = 0f
         for (i in 0 until totalSamples) {
@@ -422,7 +493,67 @@ class WavMixRenderEngine(
                 masterR[i] = masterR[i].coerceIn(-1f, 1f)
             }
         }
-        return StereoMix(masterL, masterR, vocalL, vocalR, backingL, backingR)
+        return if (retention == StemRetention.MASTER_ONLY) {
+            val empty = FloatArray(0)
+            StereoMix(masterL, masterR, empty, empty, null, null)
+        } else {
+            StereoMix(masterL, masterR, vocalL, vocalR, backingL, backingR)
+        }
+    }
+
+    private fun loadWarpedBacking(
+        backingFile: File,
+        targetSampleRate: Int,
+        semitones: Int,
+        tempo: Float,
+        maxFrames: Int,
+    ): Pair<FloatArray, FloatArray>? {
+        val tempoMilli = (tempo * 1000f).roundToInt()
+        val cacheKey = "${backingFile.absolutePath}|${backingFile.length()}|${backingFile.lastModified()}|$targetSampleRate|$semitones|$tempoMilli"
+        cachedWarpedBacking?.get()?.let { hit ->
+            if (hit.key == cacheKey) {
+                val n = min(min(hit.leftPcm16.size, hit.rightPcm16.size), maxFrames)
+                val l = FloatArray(n) { i -> hit.leftPcm16[i] / 32768f }
+                val r = FloatArray(n) { i -> hit.rightPcm16[i] / 32768f }
+                return l to r
+            }
+        }
+
+        // For short Mix Previews (maxFrames < Int.MAX_VALUE), decode only the needed window
+        // instead of stalling on a full 3-15 minute song before the singer hears 8-15 seconds.
+        val isWindowedPreview = maxFrames < Int.MAX_VALUE
+        val maxDecodeTargetFrames = if (isWindowedPreview) {
+            ((maxFrames.toLong() * tempoMilli) / 1000L + targetSampleRate)
+                .coerceAtMost(Int.MAX_VALUE.toLong())
+                .toInt()
+        } else {
+            Int.MAX_VALUE
+        }
+        val decoded = decodeAudioFileToStereo48k(
+            file = backingFile,
+            targetRate = targetSampleRate,
+            maxTargetFrames = maxDecodeTargetFrames,
+        ) ?: return null
+
+        val warpedL = PcmWarp.shiftAndStretch(decoded.first, semitones, tempo)
+            .also { highPassInPlace(it, targetSampleRate) }
+        val warpedR = PcmWarp.shiftAndStretch(decoded.second, semitones, tempo)
+            .also { highPassInPlace(it, targetSampleRate) }
+
+        // Cache full-song warped backing in compact 16-bit PCM (half the RAM of FloatArray)
+        // behind a SoftReference so repeat previews, preset toggles, and stem exports are instant.
+        if (!isWindowedPreview && warpedL.isNotEmpty() && warpedL.size == warpedR.size) {
+            val l16 = ShortArray(warpedL.size) { i ->
+                (warpedL[i].coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
+            }
+            val r16 = ShortArray(warpedR.size) { i ->
+                (warpedR[i].coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
+            }
+            cachedWarpedBacking = SoftReference(WarpedBackingEntry(cacheKey, l16, r16))
+            // Return exactly what a later cache hit would return so exports stay bit-identical.
+            return FloatArray(l16.size) { i -> l16[i] / 32768f } to FloatArray(r16.size) { i -> r16[i] / 32768f }
+        }
+        return warpedL to warpedR
     }
 
     private fun highPassInPlace(samples: FloatArray, sampleRate: Int) {
@@ -447,8 +578,10 @@ class WavMixRenderEngine(
         sampleRate: Int,
         onlyTrackId: String? = null,
         dry: Boolean = false,
+        maxTimelineFrames: Int = Int.MAX_VALUE,
     ): Pair<FloatArray, FloatArray>? {
         val anySolo = document.tracks.any { it.role != TrackRole.BACKING && it.solo && !it.mute }
+        val shiftSamples = ((document.latency.compensationMs / 1000.0) * sampleRate).toInt()
         val placed = mutableListOf<Triple<Int, FloatArray, FloatArray>>()
         var latestEnd = 0
         for (track in document.tracks) {
@@ -465,12 +598,29 @@ class WavMixRenderEngine(
             val gR = trackGain * if (pan >= 0f) 1f else 1f + pan
             val chosen = clipsForMix(track.clips)
             for (clip in chosen) {
+                val start = ((clip.timelineStartMs * sampleRate) / 1000L).toInt().coerceAtLeast(0)
+                if (maxTimelineFrames < Int.MAX_VALUE && start + shiftSamples >= maxTimelineFrames) {
+                    continue
+                }
                 val file = File(sessionFolder, clip.sourceRelativePath)
                 if (!file.isFile || file.length() <= 44L) continue
-                val pcm = readPcm16MonoWav(file) ?: continue
+                val maxSourceFramesNeeded = if (maxTimelineFrames < Int.MAX_VALUE) {
+                    val clipWindowFrames = (maxTimelineFrames - (start + shiftSamples)).coerceAtLeast(1) + sampleRate / 2
+                    val sourceInFrames = ((clip.sourceInMs * sampleRate) / 1000L).toInt().coerceAtLeast(0)
+                    (sourceInFrames.toLong() + clipWindowFrames).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                } else {
+                    Int.MAX_VALUE
+                }
+                val pcm = readPcm16MonoWav(file, maxTargetFrames = maxSourceFramesNeeded) ?: continue
                 if (pcm.isEmpty()) continue
-                val cropped = cropClip(pcm, sampleRate, clip)
-                if (cropped.isEmpty()) continue
+                val croppedRaw = cropClip(pcm, sampleRate, clip)
+                if (croppedRaw.isEmpty()) continue
+                val cropped = if (maxTimelineFrames < Int.MAX_VALUE) {
+                    val maxClipLen = (maxTimelineFrames - (start + shiftSamples)).coerceAtLeast(1) + sampleRate / 2
+                    if (croppedRaw.size > maxClipLen) croppedRaw.copyOf(maxClipLen) else croppedRaw
+                } else {
+                    croppedRaw
+                }
                 val floats = FloatArray(cropped.size) { idx -> cropped[idx] / 32768f }
                 val chain = track.chain ?: document.chain
                 val stereo = if (dry) {
@@ -489,14 +639,13 @@ class WavMixRenderEngine(
                     stereo.first[i] *= gL
                     stereo.second[i] *= gR
                 }
-                val start = ((clip.timelineStartMs * sampleRate) / 1000L).toInt().coerceAtLeast(0)
                 placed += Triple(start, stereo.first, stereo.second)
                 latestEnd = max(latestEnd, start + stereo.first.size)
             }
         }
         if (placed.isEmpty()) return null
-        val shiftSamples = ((document.latency.compensationMs / 1000.0) * sampleRate).toInt()
-        val n = (latestEnd + max(0, shiftSamples)).coerceAtLeast(1)
+        val rawN = (latestEnd + max(0, shiftSamples)).coerceAtLeast(1)
+        val n = min(rawN, maxTimelineFrames).coerceAtLeast(1)
         val left = FloatArray(n)
         val right = FloatArray(n)
         for ((start, bufL, bufR) in placed) {
@@ -589,8 +738,90 @@ class WavMixRenderEngine(
 
     private fun dbToLinear(db: Float): Float = 10.0.pow(db / 20.0).toFloat()
 
-    private fun readPcm16MonoWav(file: File): ShortArray? {
-        val wav = readRiffWav(file) ?: return null
+    private data class WavHeader(
+        val audioFormat: Int,
+        val channels: Int,
+        val sampleRate: Int,
+        val bitsPerSample: Int,
+        val dataStart: Long,
+        val dataBytes: Long,
+    )
+
+    private fun parseWavHeader(raf: RandomAccessFile): WavHeader? {
+        val fileLen = raf.length()
+        if (fileLen < 44L) return null
+        val scratch = ByteArray(16)
+        val le = ByteBuffer.wrap(scratch).order(ByteOrder.LITTLE_ENDIAN)
+        raf.seek(0L)
+        if (raf.read(scratch, 0, 12) != 12) return null
+        if (String(scratch, 0, 4, Charsets.US_ASCII) != "RIFF") return null
+        if (String(scratch, 8, 4, Charsets.US_ASCII) != "WAVE") return null
+        var offset = 12L
+        var channels = 1
+        var sampleRate = AudioSpec.SAMPLE_RATE_HZ
+        var bits = 16
+        var audioFormat = 1
+        var dataStart = -1L
+        var dataBytes = 0L
+        while (offset + 8L <= fileLen) {
+            raf.seek(offset)
+            if (raf.read(scratch, 0, 8) != 8) break
+            val id = String(scratch, 0, 4, Charsets.US_ASCII)
+            val size = le.getInt(4).toLong() and 0xFFFFFFFFL
+            val body = offset + 8L
+            if (id == "fmt " && body + 16L <= fileLen) {
+                raf.seek(body)
+                if (raf.read(scratch, 0, 16) == 16) {
+                    audioFormat = le.getShort(0).toInt() and 0xFFFF
+                    channels = (le.getShort(2).toInt() and 0xFFFF).coerceAtLeast(1)
+                    sampleRate = le.getInt(4).coerceAtLeast(1)
+                    bits = le.getShort(14).toInt() and 0xFFFF
+                }
+            } else if (id == "data") {
+                dataStart = body
+                dataBytes = min(size, fileLen - body)
+                break
+            }
+            offset = body + size + (size and 1L)
+        }
+        if (dataStart < 0L || dataBytes < 2L) return null
+        return WavHeader(audioFormat, channels, sampleRate, bits, dataStart, dataBytes)
+    }
+
+    private fun readPcm16MonoWav(file: File, maxTargetFrames: Int = Int.MAX_VALUE): ShortArray? = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val hdr = parseWavHeader(raf) ?: return null
+            if (hdr.audioFormat == 1 &&
+                hdr.bitsPerSample == 16 &&
+                hdr.channels == 1 &&
+                hdr.sampleRate == AudioSpec.SAMPLE_RATE_HZ
+            ) {
+                val totalFrames = (hdr.dataBytes / 2L).coerceAtMost(maxTargetFrames.toLong()).toInt()
+                if (totalFrames <= 0) return ShortArray(0)
+                val out = ShortArray(totalFrames)
+                val ioBuf = ByteArray(32_768)
+                val shortView = ByteBuffer.wrap(ioBuf).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                raf.seek(hdr.dataStart)
+                var written = 0
+                while (written < totalFrames) {
+                    val wantBytes = min(ioBuf.size, (totalFrames - written) * 2)
+                    val got = raf.read(ioBuf, 0, wantBytes)
+                    if (got < 2) break
+                    val gotShorts = got / 2
+                    shortView.position(0)
+                    shortView.limit(gotShorts)
+                    shortView.get(out, written, gotShorts)
+                    written += gotShorts
+                }
+                return if (written == totalFrames) out else out.copyOf(written)
+            }
+        }
+        val wavCap = if (maxTargetFrames < Int.MAX_VALUE) {
+            (maxTargetFrames.toLong() * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        } else {
+            Int.MAX_VALUE
+        }
+        val wav = readRiffWav(file, maxFrames = wavCap) ?: return null
         val left = wav.left
         val right = wav.right
         val rate = wav.sampleRate
@@ -598,10 +829,11 @@ class WavMixRenderEngine(
             if (i < right.size) (left[i] + right[i]) * 0.5f else left[i]
         }
         val atTarget = if (rate == AudioSpec.SAMPLE_RATE_HZ || rate <= 0) mono else resample(mono, rate / AudioSpec.SAMPLE_RATE_HZ.toFloat())
-        return ShortArray(atTarget.size) { i ->
+        val cappedLen = min(atTarget.size, maxTargetFrames)
+        ShortArray(cappedLen) { i ->
             (atTarget[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
         }
-    }
+    }.getOrNull()
 
     private data class RiffWav(
         val left: FloatArray,
@@ -609,60 +841,66 @@ class WavMixRenderEngine(
         val sampleRate: Int,
     )
 
-    private fun readRiffWav(file: File): RiffWav? = runCatching {
-        val bytes = file.readBytes()
-        if (bytes.size < 44) return null
-        if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF") return null
-        if (String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE") return null
-        var offset = 12
-        var channels = 1
-        var sampleRate = AudioSpec.SAMPLE_RATE_HZ
-        var bits = 16
-        var audioFormat = 1
-        var dataStart = -1
-        var dataSize = 0
-        while (offset + 8 <= bytes.size) {
-            val id = String(bytes, offset, 4, Charsets.US_ASCII)
-            val size = ByteBuffer.wrap(bytes, offset + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            val body = offset + 8
-            if (id == "fmt " && body + 16 <= bytes.size) {
-                val fmt = ByteBuffer.wrap(bytes, body, min(size, bytes.size - body)).order(ByteOrder.LITTLE_ENDIAN)
-                audioFormat = fmt.short.toInt() and 0xFFFF
-                channels = fmt.short.toInt().coerceAtLeast(1)
-                sampleRate = fmt.int.coerceAtLeast(1)
-                fmt.int
-                fmt.short
-                bits = fmt.short.toInt() and 0xFFFF
-            } else if (id == "data") {
-                dataStart = body
-                dataSize = size.coerceAtMost(bytes.size - body)
-                break
+    private fun readRiffWav(file: File, maxFrames: Int = Int.MAX_VALUE): RiffWav? = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val hdr = parseWavHeader(raf) ?: return null
+            val bytesPerSample = (hdr.bitsPerSample / 8).coerceAtLeast(1)
+            val frameBytes = bytesPerSample * hdr.channels
+            if (frameBytes <= 0) return null
+            val maxAllowedFrames = (AudioSpec.MAX_DECODE_SECONDS * hdr.sampleRate.toLong())
+                .coerceAtMost(maxFrames.toLong())
+            val frames = (hdr.dataBytes / frameBytes).coerceAtMost(maxAllowedFrames).toInt()
+            if (frames <= 0) return null
+            val left = FloatArray(frames)
+            val right = FloatArray(frames)
+            val chunkFrames = (32_768 / frameBytes).coerceAtLeast(1)
+            val ioBuf = ByteArray(chunkFrames * frameBytes)
+            val le = ByteBuffer.wrap(ioBuf).order(ByteOrder.LITTLE_ENDIAN)
+            raf.seek(hdr.dataStart)
+            var frameCursor = 0
+            while (frameCursor < frames) {
+                val wantFrames = min(chunkFrames, frames - frameCursor)
+                val wantBytes = wantFrames * frameBytes
+                var readBytes = 0
+                while (readBytes < wantBytes) {
+                    val got = raf.read(ioBuf, readBytes, wantBytes - readBytes)
+                    if (got <= 0) break
+                    readBytes += got
+                }
+                val availFrames = readBytes / frameBytes
+                if (availFrames <= 0) break
+                var bytePos = 0
+                for (f in 0 until availFrames) {
+                    val l = pcmSampleLe(ioBuf, le, bytePos, hdr.bitsPerSample, hdr.audioFormat)
+                    val r = if (hdr.channels > 1) {
+                        pcmSampleLe(ioBuf, le, bytePos + bytesPerSample, hdr.bitsPerSample, hdr.audioFormat)
+                    } else {
+                        l
+                    }
+                    left[frameCursor + f] = l
+                    right[frameCursor + f] = r
+                    bytePos += frameBytes
+                }
+                frameCursor += availFrames
+                if (availFrames < wantFrames) break
             }
-            offset = body + size + (size and 1)
+            if (frameCursor <= 0) return null
+            val outL = if (frameCursor == frames) left else left.copyOf(frameCursor)
+            val outR = if (frameCursor == frames) right else right.copyOf(frameCursor)
+            RiffWav(outL, outR, hdr.sampleRate)
         }
-        if (dataStart < 0 || dataSize < 2) return null
-        val bytesPerSample = (bits / 8).coerceAtLeast(1)
-        val frameBytes = bytesPerSample * channels
-        if (frameBytes <= 0) return null
-        val frames = dataSize / frameBytes
-        if (frames <= 0) return null
-        val left = FloatArray(frames)
-        val right = FloatArray(frames)
-        var i = dataStart
-        for (f in 0 until frames) {
-            val l = pcmSample(bytes, i, bits, audioFormat)
-            val r = if (channels > 1) pcmSample(bytes, i + bytesPerSample, bits, audioFormat) else l
-            left[f] = l
-            right[f] = r
-            i += frameBytes
-        }
-        RiffWav(left, right, sampleRate)
     }.getOrNull()
 
-    private fun pcmSample(bytes: ByteArray, index: Int, bits: Int, audioFormat: Int): Float {
+    private fun pcmSampleLe(
+        bytes: ByteArray,
+        leView: ByteBuffer,
+        index: Int,
+        bits: Int,
+        audioFormat: Int,
+    ): Float {
         return when {
             audioFormat == 3 && bits == 32 && index + 3 < bytes.size ->
-                ByteBuffer.wrap(bytes, index, 4).order(ByteOrder.LITTLE_ENDIAN).float
+                leView.getFloat(index)
             bits >= 24 && index + 2 < bytes.size -> {
                 val v = (bytes[index].toInt() and 0xFF) or
                     ((bytes[index + 1].toInt() and 0xFF) shl 8) or
@@ -670,21 +908,33 @@ class WavMixRenderEngine(
                 val signed = if (v and 0x800000 != 0) v or -0x1000000 else v
                 signed / 8388608f
             }
-            index + 1 < bytes.size -> {
-                val v = (bytes[index].toInt() and 0xFF) or (bytes[index + 1].toInt() shl 8)
-                v.toShort() / 32768f
-            }
+            index + 1 < bytes.size ->
+                leView.getShort(index) / 32768f
             else -> 0f
         }
     }
 
-    private fun decodeAudioFileToStereo48k(file: File, targetRate: Int): Pair<FloatArray, FloatArray>? {
-        readRiffWav(file)?.let { wav ->
-            return if (wav.sampleRate == targetRate || wav.sampleRate <= 0) {
+    private fun decodeAudioFileToStereo48k(
+        file: File,
+        targetRate: Int,
+        maxTargetFrames: Int = Int.MAX_VALUE,
+    ): Pair<FloatArray, FloatArray>? {
+        val wavCap = if (maxTargetFrames < Int.MAX_VALUE) {
+            (maxTargetFrames.toLong() * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        } else {
+            Int.MAX_VALUE
+        }
+        readRiffWav(file, maxFrames = wavCap)?.let { wav ->
+            val pair = if (wav.sampleRate == targetRate || wav.sampleRate <= 0) {
                 wav.left to wav.right
             } else {
                 resample(wav.left, wav.sampleRate.toFloat() / targetRate) to
                     resample(wav.right, wav.sampleRate.toFloat() / targetRate)
+            }
+            return if (maxTargetFrames < Int.MAX_VALUE && pair.first.size > maxTargetFrames) {
+                pair.first.copyOf(maxTargetFrames) to pair.second.copyOf(min(pair.second.size, maxTargetFrames))
+            } else {
+                pair
             }
         }
         return runCatching {
@@ -724,14 +974,21 @@ class WavMixRenderEngine(
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val pcmOut = ByteArrayOutputStream()
+            val windowSecondsCap = if (maxTargetFrames < Int.MAX_VALUE) {
+                ((maxTargetFrames.toLong() + targetRate - 1L) / targetRate + 1L)
+                    .coerceIn(1L, AudioSpec.MAX_DECODE_SECONDS.toLong())
+            } else {
+                AudioSpec.MAX_DECODE_SECONDS.toLong()
+            }
+            val maxDecodedBytes = (sourceRate.toLong() * channels * 4L * windowSecondsCap)
+                .coerceAtMost((Int.MAX_VALUE - 65_536).toLong())
+                .toInt()
+            val initialBucketBytes = min(maxDecodedBytes, 256 * 1024).coerceAtLeast(16_384)
+            val pcmOut = ByteArrayOutputStream(initialBucketBytes)
+            var scratchChunk = ByteArray(16_384)
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            // Cap decoding at AudioSpec.MAX_DECODE_SECONDS (15 minutes) without Int overflow
-            val maxDecodedBytes = (sourceRate.toLong() * channels * AudioSpec.BYTES_PER_PCM16_SAMPLE * AudioSpec.MAX_DECODE_SECONDS)
-                .coerceAtMost((Int.MAX_VALUE - 65_536).toLong())
-                .toInt()
 
             while (!outputDone && pcmOut.size() < maxDecodedBytes) {
                 if (!inputDone) {
@@ -759,9 +1016,11 @@ class WavMixRenderEngine(
                         if (outBuf != null && bufferInfo.size > 0) {
                             outBuf.position(bufferInfo.offset)
                             outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                            val chunk = ByteArray(bufferInfo.size)
-                            outBuf.get(chunk)
-                            pcmOut.write(chunk)
+                            if (scratchChunk.size < bufferInfo.size) {
+                                scratchChunk = ByteArray(bufferInfo.size)
+                            }
+                            outBuf.get(scratchChunk, 0, bufferInfo.size)
+                            pcmOut.write(scratchChunk, 0, bufferInfo.size)
                         }
                         codec.releaseOutputBuffer(outIndex, false)
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -822,11 +1081,16 @@ class WavMixRenderEngine(
                 lArr to rArr
             }
 
-            if (sourceRate == targetRate || sourceRate <= 0) {
+            val pair = if (sourceRate == targetRate || sourceRate <= 0) {
                 leftSrc to rightSrc
             } else {
                 resample(leftSrc, sourceRate.toFloat() / targetRate) to
                     resample(rightSrc, sourceRate.toFloat() / targetRate)
+            }
+            if (maxTargetFrames < Int.MAX_VALUE && pair.first.size > maxTargetFrames) {
+                pair.first.copyOf(maxTargetFrames) to pair.second.copyOf(min(pair.second.size, maxTargetFrames))
+            } else {
+                pair
             }
         }.getOrNull()
     }
@@ -860,7 +1124,7 @@ class WavMixRenderEngine(
             }
             raf.write(header.array())
 
-            val chunk = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN)
+            val chunk = ByteBuffer.allocate(65_536).order(ByteOrder.LITTLE_ENDIAN)
             for (i in 0 until frames) {
                 if (chunk.remaining() < 4) {
                     raf.write(chunk.array(), 0, chunk.position())

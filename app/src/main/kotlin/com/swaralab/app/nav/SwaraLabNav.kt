@@ -318,7 +318,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                 HorizontalPager(
                     state = tabPager,
                     modifier = Modifier.fillMaxSize(),
-                    beyondViewportPageCount = 1,
+                    beyondViewportPageCount = 0,
                 ) { page ->
                     when (page) {
                         1 -> ExploreRoute(

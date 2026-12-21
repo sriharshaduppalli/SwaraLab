@@ -64,6 +64,8 @@ fun findHardcodedConfig(roots: List<File>, repoRoot: File): List<String> {
 val checkHardcodedConfig = tasks.register("checkHardcodedConfig") {
     group = "verification"
     description = "Fails when paths, URLs or shared constants are hardcoded outside their config files."
+    // Uses script-level helpers; cheap enough that it need not be cached.
+    notCompatibleWithConfigurationCache("Calls root build script functions at execution time.")
     val sourceRoots = subprojects.map { it.file("src") } + rootProject.file("tools")
     val repoRoot = rootDir
     inputs.files(sourceRoots.map { fileTree(it) { include("**/*.kt", "**/*.py") } })

@@ -66,17 +66,47 @@ object WavPcm {
                 val frames = min(dataSize / bytesPerFrame, maxFrames)
                 if (frames <= 0) return null
                 raf.seek(dataOffset)
-                val raw = ByteArray(frames * bytesPerFrame)
-                raf.readFully(raw)
-                val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
                 val samples = FloatArray(frames)
-                for (i in 0 until frames) {
-                    val l = buf.short / 32768f
-                    val r = if (channels > 1) buf.short / 32768f else l
-                    if (channels > 2) repeat(channels - 2) { buf.short }
-                    samples[i] = (l + r) * 0.5f
+                val chunkFrames = (32_768 / bytesPerFrame).coerceAtLeast(1)
+                val raw = ByteArray(chunkFrames * bytesPerFrame)
+                val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+                var cursor = 0
+                while (cursor < frames) {
+                    val wantFrames = min(chunkFrames, frames - cursor)
+                    val wantBytes = wantFrames * bytesPerFrame
+                    var gotBytes = 0
+                    while (gotBytes < wantBytes) {
+                        val n = raf.read(raw, gotBytes, wantBytes - gotBytes)
+                        if (n <= 0) break
+                        gotBytes += n
+                    }
+                    val avail = gotBytes / bytesPerFrame
+                    if (avail <= 0) break
+                    buf.position(0)
+                    buf.limit(avail * bytesPerFrame)
+                    if (channels == 1) {
+                        for (i in 0 until avail) {
+                            samples[cursor + i] = buf.short / 32768f
+                        }
+                    } else if (channels == 2) {
+                        for (i in 0 until avail) {
+                            val l = buf.short / 32768f
+                            val r = buf.short / 32768f
+                            samples[cursor + i] = (l + r) * 0.5f
+                        }
+                    } else {
+                        for (i in 0 until avail) {
+                            val l = buf.short / 32768f
+                            val r = buf.short / 32768f
+                            repeat(channels - 2) { buf.short }
+                            samples[cursor + i] = (l + r) * 0.5f
+                        }
+                    }
+                    cursor += avail
+                    if (avail < wantFrames) break
                 }
-                MonoPcm(sampleRate, samples)
+                val finalSamples = if (cursor == frames) samples else samples.copyOf(cursor)
+                MonoPcm(sampleRate, finalSamples)
             }
         }.getOrNull()
     }
