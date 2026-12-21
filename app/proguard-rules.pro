@@ -15,3 +15,9 @@
 -keepclassmembers class com.swaralab.domain.model.** {
     *** Companion;
 }
+
+# Strip verbose and debug Android logging calls in minified release builds.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}

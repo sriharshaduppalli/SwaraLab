@@ -91,16 +91,19 @@ androidComponents {
     }
 }
 
+val archivedReleasesDir = rootProject.file("releases")
 tasks.matching { it.name == "bundleRelease" }.configureEach {
+    val releaseOutputDirProvider = layout.buildDirectory.dir("outputs/bundle/release")
+    val artifactName = releaseArtifactName
     doLast {
-        val releaseOutputDir = layout.buildDirectory.dir("outputs/bundle/release").get().asFile
+        val releaseOutputDir = releaseOutputDirProvider.get().asFile
         val builtAab = releaseOutputDir
             .walkTopDown()
             .filter { it.isFile && it.extension == "aab" }
             .maxByOrNull { it.lastModified() }
         if (builtAab != null) {
-            val releasesDir = rootProject.file("releases").apply { mkdirs() }
-            val archived = releasesDir.resolve("$releaseArtifactName.aab")
+            val releasesDir = archivedReleasesDir.apply { mkdirs() }
+            val archived = releasesDir.resolve("$artifactName.aab")
             builtAab.copyTo(archived, overwrite = true)
             println("Archived release bundle: ${archived.absolutePath}")
         }
@@ -161,6 +164,7 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.splashscreen)
     implementation(libs.core.ktx)
+    implementation(libs.profileinstaller)
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
 }

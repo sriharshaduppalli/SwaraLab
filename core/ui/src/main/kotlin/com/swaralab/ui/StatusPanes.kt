@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -106,16 +105,6 @@ private fun StatusPane(
     onSecondary: (() -> Unit)? = null,
     fillMax: Boolean = true,
 ) {
-    val float = rememberInfiniteTransition(label = "empty-float")
-    val lift by float.animateFloat(
-        initialValue = -8f,
-        targetValue = 8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2_400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "lift",
-    )
     Column(
         modifier
             .then(if (fillMax) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
@@ -124,9 +113,7 @@ private fun StatusPane(
         verticalArrangement = if (fillMax) Arrangement.Center else Arrangement.spacedBy(0.dp),
     ) {
         Box(
-            Modifier
-                .size(132.dp)
-                .offset { IntOffset(0, lift.dp.roundToPx()) },
+            Modifier.size(132.dp),
             contentAlignment = Alignment.Center,
         ) {
             Canvas(Modifier.size(132.dp)) {

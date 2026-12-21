@@ -1,0 +1,28 @@
+# SwaraLab AOT Baseline Profile rules compiled into assets/dexopt/baseline.prof on release builds.
+# Pre-compiles cold startup, Compose navigation/theme/pager, live Oboe/pitch hot loops, and offline DSP.
+HSPLcom/swaralab/app/SwaraLabApplication;->**(**)**
+HSPLcom/swaralab/app/MainActivity;->**(**)**
+HSPLcom/swaralab/app/graph/SwaraLabGraph;->**(**)**
+HSPLcom/swaralab/app/nav/SwaraLabNavKt;->**(**)**
+HSPLcom/swaralab/app/ui/HomeRouteKt;->**(**)**
+HSPLcom/swaralab/app/ui/ExploreRouteKt;->**(**)**
+HSPLcom/swaralab/app/ui/TrendingRouteKt;->**(**)**
+HSPLcom/swaralab/ui/SwaraLabThemeKt;->**(**)**
+HSPLcom/swaralab/ui/AtmosphereKt;->**(**)**
+HSPLcom/swaralab/session/FileAppSettings;->**(**)**
+HSPLcom/swaralab/session/FileSessionRepository;->**(**)**
+HSPLcom/swaralab/session/FileAnalytics;->**(**)**
+HSPLcom/swaralab/domain/codec/SessionCodec;->**(**)**
+HSPLcom/swaralab/domain/audio/RealFft;->**(**)**
+HSPLcom/swaralab/domain/audio/VocalMixProcessor;->**(**)**
+HSPLcom/swaralab/domain/audio/PcmWarp;->**(**)**
+HSPLcom/swaralab/domain/audio/VocalSignalAnalyzer;->**(**)**
+HSPLcom/swaralab/domain/audio/AutocorrelationPitchDetector;->**(**)**
+HSPLcom/swaralab/engine/audio/AndroidAudioEngine;->**(**)**
+HSPLcom/swaralab/engine/audio/PitchAnalysisPipeline;->**(**)**
+HSPLcom/swaralab/engine/audio/OboeMic;->**(**)**
+HSPLcom/swaralab/engine/render/WavMixRenderEngine;->**(**)**
+HSPLcom/swaralab/engine/render/LyricVideoRenderer;->**(**)**
+HSPLcom/swaralab/feature/studio/StudioRouteKt;->**(**)**
+HSPLcom/swaralab/feature/studio/StageTakeScreenKt;->**(**)**
+HSPLcom/swaralab/feature/publish/PublishRouteKt;->**(**)**

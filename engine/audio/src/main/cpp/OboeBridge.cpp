@@ -14,7 +14,16 @@ namespace {
 
 constexpr int32_t kRingFrames = 1 << 16;
 constexpr int32_t kTapFrames = 1 << 13;
-constexpr int32_t kDelayMax = 48000;
+constexpr int32_t kDelayMask = (1 << 16) - 1;
+constexpr int32_t kDelayMax = 1 << 16;
+constexpr int32_t kDelaySamples = 48000;
+
+inline float fastTanh(float x) {
+    if (x >= 3.f) return 1.f;
+    if (x <= -3.f) return -1.f;
+    const float x2 = x * x;
+    return x * (27.f + x2) / (27.f + 9.f * x2);
+}
 
 class Ring {
 public:
@@ -141,6 +150,7 @@ public:
     MixerState mix;
     std::mutex mu;
     std::condition_variable cv;
+    std::atomic<int32_t> waiters{0};
     std::atomic<bool> running{false};
     std::shared_ptr<oboe::AudioStream> input;
     std::shared_ptr<oboe::AudioStream> output;
@@ -155,7 +165,9 @@ public:
         }
         if (stream == input.get()) {
             copyInput(audioData, numFrames, std::max(1, stream->getChannelCount()), stream->getFormat());
-            cv.notify_all();
+            if (waiters.load(std::memory_order_acquire) > 0) {
+                cv.notify_one();
+            }
             return oboe::DataCallbackResult::Continue;
         }
         mix.render(audioData, numFrames, std::max(1, stream->getChannelCount()), stream->getFormat(), tap);
@@ -235,6 +247,10 @@ void MixerState::render(void *audioData, int32_t numFrames, int32_t channelCount
     const int16_t *bedPtr = backingPtr.load(std::memory_order_acquire);
     const int32_t bedLen = backingLen.load(std::memory_order_acquire);
     const bool doLoop = loop.load(std::memory_order_relaxed);
+    int32_t loopA = loopStart.load(std::memory_order_relaxed);
+    int32_t loopB = loopEnd.load(std::memory_order_relaxed);
+    if (loopA < 0) loopA = 0;
+    if (loopB <= loopA || loopB > bedLen) loopB = bedLen;
     const int32_t ch = std::max(1, channelCount);
     if (paused.load(std::memory_order_relaxed)) {
         if (format == oboe::AudioFormat::Float) {
@@ -260,32 +276,28 @@ void MixerState::render(void *audioData, int32_t numFrames, int32_t channelCount
             const float reduced = 0.18f / env;
             dryS *= 1.f - comp + comp * reduced;
         }
-        float delayed = delayLine[delayIndex];
+        const int32_t readDelayIdx = (delayIndex - kDelaySamples) & kDelayMask;
+        float delayed = delayLine[readDelayIdx];
         delayLine[delayIndex] = dryS + delayed * 0.25f;
-        delayIndex = (delayIndex + 1) % kDelayMax;
+        delayIndex = (delayIndex + 1) & kDelayMask;
         rev = rev * 0.92f + dryS * 0.08f;
-        float wet = std::tanh(dryS + delayed * delayMix + rev * reverbMix);
+        float wet = fastTanh(dryS + delayed * delayMix + rev * reverbMix);
         float bed = 0.f;
         if (bedPtr != nullptr && bedLen > 0) {
-            int32_t a = loopStart.load(std::memory_order_relaxed);
-            int32_t b = loopEnd.load(std::memory_order_relaxed);
-            if (a < 0) a = 0;
-            if (b <= a) b = bedLen;
-            if (b > bedLen) b = bedLen;
-            if (head >= b || head >= bedLen) {
+            if (head >= loopB || head >= bedLen) {
                 if (doLoop) {
-                    head = a;
+                    head = loopA;
                     bed = bedPtr[head] / 32768.f;
                     head++;
                 } else {
-                    head = b;
+                    head = loopB;
                     bed = 0.f;
                 }
             } else {
                 bed = bedPtr[head] / 32768.f;
                 head++;
-                if (head >= b && doLoop) {
-                    head = a;
+                if (head >= loopB && doLoop) {
+                    head = loopA;
                 }
             }
         }
@@ -534,22 +546,22 @@ Java_com_swaralab_engine_audio_OboeMic_nativeRead(
 ) {
     if (dest == nullptr || length <= 0) return 0;
     jsize cap = env->GetArrayLength(dest);
-    int32_t want = std::min(length, static_cast<int32_t>(cap));
-    jshort *ptr = env->GetShortArrayElements(dest, nullptr);
-    if (ptr == nullptr) return 0;
-    {
+    int32_t want = std::min({length, static_cast<int32_t>(cap), 4096});
+    int16_t localBuf[4096];
+    int32_t got = gEngine.dry.read(localBuf, want);
+    if (got == 0 && gEngine.running.load(std::memory_order_relaxed)) {
         std::unique_lock<std::mutex> lock(gEngine.mu);
-        gEngine.cv.wait_for(lock, std::chrono::milliseconds(40), [] {
-            return !gEngine.running.load() || gEngine.dry.available() > 0;
+        gEngine.waiters.fetch_add(1, std::memory_order_acq_rel);
+        gEngine.cv.wait_for(lock, std::chrono::milliseconds(30), [] {
+            return !gEngine.running.load(std::memory_order_relaxed) || gEngine.dry.available() > 0;
         });
+        gEngine.waiters.fetch_sub(1, std::memory_order_acq_rel);
+        lock.unlock();
+        got = gEngine.dry.read(localBuf, want);
     }
-    int32_t got = gEngine.dry.read(reinterpret_cast<int16_t *>(ptr), want);
-    if (got == 0 && gEngine.running.load()) {
-        std::unique_lock<std::mutex> lock(gEngine.mu);
-        gEngine.cv.wait_for(lock, std::chrono::milliseconds(20));
-        got = gEngine.dry.read(reinterpret_cast<int16_t *>(ptr), want);
+    if (got > 0) {
+        env->SetShortArrayRegion(dest, 0, got, localBuf);
     }
-    env->ReleaseShortArrayElements(dest, ptr, 0);
     return got;
 }
 

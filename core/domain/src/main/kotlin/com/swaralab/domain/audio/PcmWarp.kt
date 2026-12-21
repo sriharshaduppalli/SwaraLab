@@ -26,6 +26,10 @@ interface TrackProcessor {
  * Tempo: overlap-add stretch. No native rubberband / FFmpeg.
  */
 object PcmWarp {
+    private val HANN_2048 = FloatArray(2048) { i ->
+        (0.5 - 0.5 * cos(2.0 * Math.PI * (i / 2047.0))).toFloat()
+    }
+
     fun shiftAndStretch(
         samples: FloatArray,
         semitones: Int,
@@ -75,9 +79,13 @@ object PcmWarp {
         if (src.size < win) return resample(src, factor)
         val outLen = (src.size / factor).toInt().coerceAtLeast(win)
         val dest = FloatArray(outLen)
-        val window = FloatArray(win) { i ->
-            val x = i / (win - 1f)
-            (0.5 - 0.5 * cos(2.0 * Math.PI * x)).toFloat()
+        val window = if (win == 2048) {
+            HANN_2048
+        } else {
+            FloatArray(win) { i ->
+                val x = i / (win - 1f)
+                (0.5 - 0.5 * cos(2.0 * Math.PI * x)).toFloat()
+            }
         }
         var inPos = 0.0
         var outPos = 0

@@ -98,11 +98,18 @@ fun GlassCard(
     padded: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val fill = if (SwaraColors.Dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.55f)
-    val edge = if (SwaraColors.Dark) {
-        listOf(Color.White.copy(alpha = 0.25f), Color.White.copy(alpha = 0.05f))
-    } else {
-        listOf(Color.White.copy(alpha = 0.9f), SwaraColors.Line.copy(alpha = 0.35f))
+    val dark = SwaraColors.Dark
+    val line = SwaraColors.Line
+    val fill = remember(dark) {
+        if (dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.55f)
+    }
+    val borderBrush = remember(dark, line) {
+        val edge = if (dark) {
+            listOf(Color.White.copy(alpha = 0.25f), Color.White.copy(alpha = 0.05f))
+        } else {
+            listOf(Color.White.copy(alpha = 0.9f), line.copy(alpha = 0.35f))
+        }
+        Brush.linearGradient(edge)
     }
     Box(
         modifier
@@ -110,7 +117,7 @@ fun GlassCard(
             .background(fill)
             .border(
                 width = 1.dp,
-                brush = Brush.linearGradient(edge),
+                brush = borderBrush,
                 shape = RoundedCornerShape(24.dp),
             )
             .then(if (padded) Modifier.padding(16.dp) else Modifier),
@@ -167,9 +174,53 @@ fun AnimatedMusicBackground(
     modifier: Modifier = Modifier,
     intensity: Float = 1f,
     voiceLevel: Float = 0f,
+    animate: Boolean = true,
 ) {
+    val paper = SwaraColors.Paper
+    val teal = SwaraColors.Teal
+    val gold = SwaraColors.Gold
+    val rose = SwaraColors.Rose
+    val dark = SwaraColors.Dark
+    if (!animate) {
+        val energy = intensity.coerceIn(0.35f, 1.4f)
+        val staticBrush = remember(paper, teal, gold, rose, dark, energy) {
+            val pulse = 0.55f
+            val stops = if (dark) {
+                listOf(
+                    paper,
+                    teal.copy(alpha = 0.28f * energy * pulse),
+                    gold.copy(alpha = 0.22f * energy),
+                    rose.copy(alpha = 0.16f * energy * pulse),
+                    paper,
+                )
+            } else {
+                listOf(
+                    paper,
+                    teal.copy(alpha = 0.18f * energy * pulse),
+                    gold.copy(alpha = 0.12f * energy),
+                    rose.copy(alpha = 0.08f * pulse),
+                    paper,
+                )
+            }
+            Brush.linearGradient(
+                colors = stops,
+                start = Offset(180f, 0f),
+                end = Offset(600f, 1400f),
+            )
+        }
+        Box(
+            modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(paper)
+                    drawRect(brush = staticBrush)
+                },
+        )
+        return
+    }
+
     val infinite = rememberInfiniteTransition(label = "bg")
-    val shift by infinite.animateFloat(
+    val shiftState = infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1200f,
         animationSpec = infiniteRepeatable(
@@ -178,7 +229,7 @@ fun AnimatedMusicBackground(
         ),
         label = "shift",
     )
-    val pulse by infinite.animateFloat(
+    val pulseState = infinite.animateFloat(
         initialValue = 0.4f,
         targetValue = 0.7f,
         animationSpec = infiniteRepeatable(
@@ -188,15 +239,12 @@ fun AnimatedMusicBackground(
         label = "pulse",
     )
     val energy = (intensity + voiceLevel * 0.5f).coerceIn(0.35f, 1.4f)
-    val paper = SwaraColors.Paper
-    val teal = SwaraColors.Teal
-    val gold = SwaraColors.Gold
-    val rose = SwaraColors.Rose
-    val dark = SwaraColors.Dark
     Box(
         modifier
             .fillMaxSize()
             .drawBehind {
+                val shift = shiftState.value
+                val pulse = pulseState.value
                 drawRect(paper)
                 if (dark) {
                     drawRect(
@@ -237,19 +285,19 @@ fun SoftGlowOrb(
     color: Color = SwaraColors.Teal,
     size: Dp = 280.dp,
 ) {
+    val orbBrush = remember(color) {
+        Brush.radialGradient(
+            colors = listOf(
+                color.copy(alpha = 0.35f),
+                color.copy(alpha = 0.05f),
+                Color.Transparent,
+            ),
+        )
+    }
     Box(
         modifier
             .size(size)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        color.copy(alpha = 0.35f),
-                        color.copy(alpha = 0.05f),
-                        Color.Transparent,
-                    ),
-                ),
-                CircleShape,
-            ),
+            .background(orbBrush, CircleShape),
     )
 }
 
@@ -258,10 +306,11 @@ fun BoothCanvas(
     modifier: Modifier = Modifier,
     intensity: Float = 0.6f,
     orbs: Boolean = true,
+    animate: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(modifier.fillMaxSize()) {
-        AnimatedMusicBackground(intensity = intensity)
+        AnimatedMusicBackground(intensity = intensity, animate = animate)
         if (orbs) {
             SoftGlowOrb(
                 modifier = Modifier
