@@ -31,10 +31,10 @@ class PitchAnalysisPipeline(
         var length = 0
 
         fun ensureCapacity(needed: Int) {
-            if (shorts.size < needed) {
-                shorts = ShortArray(needed)
-                floats = FloatArray(needed)
-            }
+            // Check both arrays. The analysis step may hand the detector a
+            // shorter view, and a later capture block can be longer than that.
+            if (shorts.size < needed) shorts = ShortArray(needed)
+            if (floats.size < needed) floats = FloatArray(needed)
         }
     }
 
@@ -56,19 +56,20 @@ class PitchAnalysisPipeline(
     }
 
     fun submitBuffer(samples: ShortArray, length: Int) {
-        if (length < 512) return
+        val count = length.coerceAtMost(samples.size)
+        if (count < 512) return
         skip += 1
         if (skip % 2 != 0) return
         val slot = freeSlots.poll() ?: return
-        slot.ensureCapacity(length)
+        slot.ensureCapacity(count)
         val dstShorts = slot.shorts
         val dstFloats = slot.floats
-        for (i in 0 until length) {
+        for (i in 0 until count) {
             val s = samples[i]
             dstShorts[i] = s
             dstFloats[i] = s / 32768f
         }
-        slot.length = length
+        slot.length = count
         if (!filledSlots.offer(slot)) {
             freeSlots.offer(slot)
         }
@@ -83,14 +84,13 @@ class PitchAnalysisPipeline(
                 if (slot != null) {
                     try {
                         val len = slot.length
+                        // AutocorrelationPitchDetector reads the whole array, so
+                        // hand it exactly `len` samples. Never shrink the slot:
+                        // the next Oboe read can be longer than this one.
                         val pitchSlice = if (slot.floats.size == len) {
                             slot.floats
                         } else {
-                            // AutocorrelationPitchDetector reads floats.size; resize once to match capture block size (2048).
-                            FloatArray(len).also { resized ->
-                                System.arraycopy(slot.floats, 0, resized, 0, len)
-                                slot.floats = resized
-                            }
+                            slot.floats.copyOf(len)
                         }
                         val sample = pitchDetector.process(pitchSlice, sampleRate, System.currentTimeMillis())
                         _currentPitch.value = sample

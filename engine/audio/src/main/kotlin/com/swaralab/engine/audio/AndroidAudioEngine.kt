@@ -358,6 +358,9 @@ class AndroidAudioEngine(
                     playClick(sampleRate, accent = beat == countInBeats)
                     delay(beatMs)
                 }
+                // A streaming click track left playing with nothing to write
+                // underruns for the rest of the take and breaks the song.
+                if (request?.metronomeEnabled != true) pauseClickTrack()
                 if (isActive) {
                     val opened = runCatching { openCapture(sampleRate, request) }.getOrElse { err ->
                         emitError(mapOpenError(err))
@@ -633,6 +636,7 @@ class AndroidAudioEngine(
             )
             player.setDataSource(file.absolutePath)
             player.isLooping = request?.loopBacking == true
+            appContext?.let { player.setWakeMode(it, android.os.PowerManager.PARTIAL_WAKE_LOCK) }
             awaitPrepared(player)
             val pitch = Math.pow(2.0, (request?.keyShiftSemitones ?: 0) / 12.0).toFloat()
             val speed = (request?.playbackRate ?: 1f).coerceIn(0.5f, 1.5f)
@@ -888,7 +892,53 @@ class AndroidAudioEngine(
             // The capture loop runs per-sample DSP in Kotlin; keep it off the
             // scheduler bus so the Oboe callback never starves (backing
             // playback was dropping out while singing).
-            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
+            // Urgent priority protects the Oboe mix. When the song is a
+            // MediaPlayer, that same priority starves its decoder and the
+            // backing drops out in short breaks.
+            val capturePriority = if (liveMix) {
+                android.os.Process.THREAD_PRIORITY_URGENT_AUDIO
+            } else {
+                android.os.Process.THREAD_PRIORITY_AUDIO
+            }
+            runCatching { android.os.Process.setThreadPriority(capturePriority) }
+            try {
+                recordLoop(active, request, capture, backingInOboe, bed, liveMix, monitorEnabled, monitorReverb, monitorDelay, metronomeEnabled, tempoBpm, beatSamples, sampleRate, wavFile)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                // A capture bug must end the take, not kill the app window.
+                android.util.Log.e("SwaraLabAudio", "Capture loop failed", error)
+                emitError(AudioEngineError.StreamFailed(-2))
+                states.update {
+                    it.copy(
+                        status = EngineStatus.ARMED,
+                        liveTakeId = null,
+                        captureFailed = true,
+                        lastError = AudioEngineError.StreamFailed(-2),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun recordLoop(
+        active: ActiveRecording,
+        request: ArmRequest?,
+        initialCapture: MicCapture,
+        backingInOboe: Boolean,
+        bed: ShortArray?,
+        liveMix: Boolean,
+        monitorEnabled: Boolean,
+        monitorReverb: Float,
+        monitorDelay: Float,
+        metronomeEnabled: Boolean,
+        tempoBpm: Double,
+        beatSamples: Int,
+        sampleRate: Int,
+        wavFile: File,
+    ) {
+        var capture = initialCapture
+        run {
             RandomAccessFile(wavFile, "rw").use { raf ->
                 if (active.appendExisting && raf.length() > 44L) {
                     raf.seek(raf.length())
@@ -929,7 +979,7 @@ class AndroidAudioEngine(
                             )
                         }
                     }
-                    while (isActive) {
+                    while (currentCoroutineContext().isActive) {
                         val read = capture.read(shorts, shorts.size)
                         if (read <= 0 && capture.liveMix && !OboeMic.isRunning()) {
                             emptyReads += 1
@@ -1792,14 +1842,19 @@ class AndroidAudioEngine(
                         .build(),
                 )
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(sampleRate / 4)
+                .setBufferSizeInBytes(sampleRate) // 0.5 s: one click must not drain the stream
                 .build()
                 .also {
                     clickTrack = it
                     it.play()
                 }
+            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
             track.write(bytes.array(), 0, frames * 2)
         }
+    }
+
+    private fun pauseClickTrack() {
+        runCatching { clickTrack?.pause() }
     }
 
     private fun openMonitorTrack(sampleRate: Int) {
