@@ -105,7 +105,9 @@ class ImportViewModel(
                     importBackingTrack(
                         sessionId,
                         relative,
-                        meta.durationMs.coerceAtLeast(1_000L),
+                        // A failed duration probe used to be stored as 1 s, which
+                        // marks the song as a short loop and makes Sing restart it.
+                        meta.durationMs.takeIf { it > 0L } ?: 180_000L,
                         title,
                         rightsConfirmed = true,
                     )
@@ -116,7 +118,7 @@ class ImportViewModel(
                             id = relative,
                             title = title,
                             artist = meta.artist,
-                            durationMs = meta.durationMs.coerceAtLeast(1_000L),
+                            durationMs = meta.durationMs.takeIf { it > 0L } ?: 180_000L,
                             localRelativePath = relative,
                             createdAt = System.currentTimeMillis(),
                         ),

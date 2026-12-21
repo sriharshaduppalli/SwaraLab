@@ -6,6 +6,9 @@ import com.swaralab.domain.identity.UuidIdGenerator
 import com.swaralab.domain.layout.SessionLayout
 import com.swaralab.domain.model.SessionKind
 import com.swaralab.domain.time.SystemClock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,6 +44,27 @@ class FileSessionRepositoryTest {
 
             repository.delete(document.id)
             assertNull(repository.load(document.id))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentSavesForTheSameSessionDoNotRaceOnTheTempFile() = runBlocking {
+        val root = Files.createTempDirectory("swaralab-race").toFile()
+        try {
+            val repository = FileSessionRepository(root, SessionCodec())
+            val base = SessionReducer(UuidIdGenerator(), SystemClock()).create(SessionKind.SONG, "Seed")
+            repository.save(base)
+            (1..32).map { index ->
+                async(Dispatchers.IO) {
+                    repository.save(base.copy(title = "Save $index", updatedAtEpochMs = index.toLong()))
+                }
+            }.awaitAll()
+            val folder = root.resolve(base.id)
+            assertFalse(File(folder, "${SessionLayout.DOCUMENT}.tmp").exists())
+            val loaded = repository.load(base.id)
+            assertTrue(loaded != null && loaded.title.startsWith("Save "))
         } finally {
             root.deleteRecursively()
         }

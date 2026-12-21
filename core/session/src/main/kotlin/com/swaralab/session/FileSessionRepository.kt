@@ -34,17 +34,28 @@ class FileSessionRepository(
     )
 
     private val indexLock = Any()
+    private val sessionLocks = ConcurrentHashMap<String, Any>()
     private var indexLoaded = false
     private val summaryCache = ConcurrentHashMap<String, IndexedEntry>()
 
+    private fun lockFor(id: String): Any = sessionLocks.computeIfAbsent(id) { Any() }
+
     override suspend fun save(document: SessionDocument) = withContext(Dispatchers.IO) {
-        val folder = File(root, document.id)
-        folder.mkdirs()
-        SessionLayout.directories.forEach { relative -> File(folder, relative).mkdirs() }
-        val target = File(folder, SessionLayout.DOCUMENT)
-        val temporary = File(folder, "${SessionLayout.DOCUMENT}.tmp")
-        temporary.writeText(codec.encode(document), Charsets.UTF_8)
-        moveIntoPlace(temporary, target)
+        val target = synchronized(lockFor(document.id)) {
+            val folder = File(root, document.id)
+            folder.mkdirs()
+            SessionLayout.directories.forEach { relative -> File(folder, relative).mkdirs() }
+            val file = File(folder, SessionLayout.DOCUMENT)
+            val temporary = File(folder, "${SessionLayout.DOCUMENT}.tmp")
+            try {
+                temporary.writeText(codec.encode(document), Charsets.UTF_8)
+                moveIntoPlace(temporary, file)
+            } catch (error: Throwable) {
+                runCatching { temporary.delete() }
+                throw error
+            }
+            file
+        }
         synchronized(indexLock) {
             ensureIndexLoadedLocked()
             summaryCache[document.id] = IndexedEntry(
@@ -108,7 +119,10 @@ class FileSessionRepository(
     }
 
     override suspend fun delete(id: String) = withContext(Dispatchers.IO) {
-        File(root, id).deleteRecursively()
+        synchronized(lockFor(id)) {
+            File(root, id).deleteRecursively()
+        }
+        sessionLocks.remove(id)
         synchronized(indexLock) {
             ensureIndexLoadedLocked()
             if (summaryCache.remove(id) != null) {

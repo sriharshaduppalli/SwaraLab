@@ -67,7 +67,7 @@ object PreferredShare {
                 putExtra(Intent.EXTRA_INITIAL_INTENTS, preferred.toTypedArray())
             }
         }
-        context.startActivity(chooser)
+        runCatching { context.startActivity(chooser) }
     }
 
     internal fun sendIntent(uri: Uri, mime: String, title: String, text: String? = null): Intent {
