@@ -95,6 +95,9 @@ val archivedReleasesDir = rootProject.file("releases")
 tasks.matching { it.name == "bundleRelease" }.configureEach {
     val releaseOutputDirProvider = layout.buildDirectory.dir("outputs/bundle/release")
     val artifactName = releaseArtifactName
+    // Top-level script vals are script members; reading one inside doLast would
+    // capture the script object, which the configuration cache cannot serialize.
+    val archiveDir = archivedReleasesDir
     doLast {
         val releaseOutputDir = releaseOutputDirProvider.get().asFile
         val builtAab = releaseOutputDir
@@ -102,7 +105,7 @@ tasks.matching { it.name == "bundleRelease" }.configureEach {
             .filter { it.isFile && it.extension == "aab" }
             .maxByOrNull { it.lastModified() }
         if (builtAab != null) {
-            val releasesDir = archivedReleasesDir.apply { mkdirs() }
+            val releasesDir = archiveDir.apply { mkdirs() }
             val archived = releasesDir.resolve("$artifactName.aab")
             builtAab.copyTo(archived, overwrite = true)
             println("Archived release bundle: ${archived.absolutePath}")
