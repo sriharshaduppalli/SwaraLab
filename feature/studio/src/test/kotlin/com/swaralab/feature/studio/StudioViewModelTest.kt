@@ -444,6 +444,26 @@ class StudioViewModelTest {
         assertEquals(1, repo.load(session.id)!!.tracks.flatMap { it.clips }.size)
     }
 
+    @Test
+    fun notificationStopFinishesALiveTakeButNeverStartsOne() = runBlocking {
+        val vm = createViewModel()
+        awaitUi(vm) { it != null }
+        vm.stopLiveTake()
+        kotlinx.coroutines.delay(200L)
+        assertEquals(EngineStatus.ARMED, audio.state.value.status)
+        assertEquals(null, vm.pendingKeep.value)
+
+        vm.toggleRecording()
+        withTimeout(3_000L) {
+            while (audio.state.value.status != EngineStatus.RECORDING) kotlinx.coroutines.delay(20L)
+        }
+        vm.stopLiveTake()
+        withTimeout(3_000L) {
+            while (vm.pendingKeep.value == null) kotlinx.coroutines.delay(20L)
+        }
+        assertEquals(EngineStatus.ARMED, audio.state.value.status)
+    }
+
     private suspend fun recordForReview(vm: StudioViewModel): PendingKeepTake {
         vm.toggleRecording()
         withTimeout(3_000L) {

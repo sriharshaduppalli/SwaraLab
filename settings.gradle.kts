@@ -71,6 +71,7 @@ rootProject.name = "SwaraLab"
 
 include(
     ":app",
+    ":baselineprofile",
     ":core:domain",
     ":core:session",
     ":core:ui",

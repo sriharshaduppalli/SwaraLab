@@ -9,6 +9,7 @@ import android.media.AudioTrack
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.PlaybackParams
 import android.media.audiofx.AcousticEchoCanceler
 import android.os.Build
 import com.swaralab.domain.model.GearRoute
@@ -110,6 +111,7 @@ class AndroidAudioEngine(
     @Volatile
     private var playbackMeterJob: Job? = null
     private var playbackTickJob: Job? = null
+    private var backingSyncJob: Job? = null
 
     @Volatile
     private var activeTake: ActiveRecording? = null
@@ -223,8 +225,8 @@ class AndroidAudioEngine(
     private fun resumeFromFocusLoss() {
         if (!pausedForFocusLoss || !playback.canResume()) return
         pausedForFocusLoss = false
-        runCatching { mediaPlayer?.takeIf { !it.isPlaying }?.start() }
         runCatching { backingPlayer?.takeIf { !it.isPlaying }?.start() }
+        runCatching { mediaPlayer?.takeIf { !it.isPlaying }?.start() }
         runCatching { pcmTrack?.takeIf { it.playState == AudioTrack.PLAYSTATE_PAUSED }?.play() }
     }
 
@@ -1242,6 +1244,9 @@ class AndroidAudioEngine(
                     runCatching { backing?.start() }
                     vocal.start()
                 }
+                if (backing != null && !loopBacking) {
+                    startBackingSync(vocal, backing, vocalStartMs, backingStartMs)
+                }
             }
             playback.setHasBacking(request, adopted && backing != null)
         } finally {
@@ -1578,6 +1583,51 @@ class AndroidAudioEngine(
     }
 
     /**
+     * Two MediaPlayers drift apart over a song and after interruptions. Pulls the
+     * backing back to the vocal by nudging its speed; see [BackingSync].
+     */
+    private fun startBackingSync(
+        vocal: MediaPlayer,
+        backing: MediaPlayer,
+        vocalStartMs: Long,
+        backingStartMs: Long,
+    ) {
+        backingSyncJob?.cancel()
+        backingSyncJob = scope.launch {
+            val sync = BackingSync()
+            while (isActive && mediaPlayer === vocal && backingPlayer === backing) {
+                delay(BackingSync.TICK_MS)
+                val drift = runCatching {
+                    if (vocal.isPlaying && backing.isPlaying) {
+                        (backing.currentPosition - backingStartMs) - (vocal.currentPosition - vocalStartMs)
+                    } else {
+                        null
+                    }
+                }.getOrNull() ?: continue
+                val applied = runCatching {
+                    when (val action = sync.observe(drift)) {
+                        BackingSync.Action.Hold -> Unit
+                        is BackingSync.Action.SetSpeed -> setBackingSpeed(backing, action.speed)
+                        is BackingSync.Action.Seek -> {
+                            setBackingSpeed(backing, 1f)
+                            val target = (backing.currentPosition - action.driftMs).coerceAtLeast(0L)
+                            backing.seekTo(target, MediaPlayer.SEEK_CLOSEST)
+                        }
+                    }
+                }
+                // Some OEM players reject speed changes; play on unsynced rather than fight them.
+                if (applied.isFailure) return@launch
+            }
+        }
+    }
+
+    private fun setBackingSpeed(backing: MediaPlayer, speed: Float) {
+        // A non-zero speed starts a paused MediaPlayer, so never touch a paused one.
+        if (!backing.isPlaying) return
+        backing.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
+    }
+
+    /**
      * Live waveform/pitch meter for WAV previews. Reads only the playing
      * window through a RandomAccessFile — loading multi-MB takes fully into
      * memory caused allocation spikes and playback hiccups.
@@ -1662,6 +1712,8 @@ class AndroidAudioEngine(
         playbackMeterJob = null
         playbackTickJob?.cancel()
         playbackTickJob = null
+        backingSyncJob?.cancel()
+        backingSyncJob = null
         pcmPlayJob?.cancel()
         pcmPlayJob = null
         val pcm = pcmTrack

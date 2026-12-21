@@ -139,6 +139,16 @@ android {
                 "proguard-rules.pro",
             )
         }
+        // Release-like build for :baselineprofile. Shrunk but neither optimized
+        // nor obfuscated: release builds rewrite the profile from source names,
+        // and R8 class merging would record names that do not exist in source.
+        // Debug-signed so it installs anywhere.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            proguardFiles("benchmark-rules.pro")
+        }
     }
     packaging {
         resources {

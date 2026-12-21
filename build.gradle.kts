@@ -6,6 +6,7 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
+    alias(libs.plugins.android.test) apply false
     alias(libs.plugins.kotlin.jvm) apply false
     alias(libs.plugins.kotlin.compose) apply false
     alias(libs.plugins.kotlin.serialization) apply false
@@ -122,6 +123,19 @@ subprojects {
                 sarifReport = true
                 // Dependabot owns version currency (grouped PRs); lint would only duplicate it.
                 disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion")
+            }
+        }
+    }
+    plugins.withId("com.android.test") {
+        extensions.configure<com.android.build.api.dsl.TestExtension> {
+            compileSdk = compileSdkLevel
+            defaultConfig {
+                minSdk = minSdkLevel
+                targetSdk = targetSdkLevel
+            }
+            compileOptions {
+                sourceCompatibility = javaVersion
+                targetCompatibility = javaVersion
             }
         }
     }

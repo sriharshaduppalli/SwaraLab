@@ -5,4 +5,5 @@
     <string name="recording_channel_desc">Keeps the dry take alive if the screen locks</string>
     <string name="recording_notification_title">SwaraLab is recording</string>
     <string name="recording_notification_body">Your dry take stays on this phone. Tap to return to the stage.</string>
+    <string name="recording_notification_stop">Stop take</string>
 </resources>
