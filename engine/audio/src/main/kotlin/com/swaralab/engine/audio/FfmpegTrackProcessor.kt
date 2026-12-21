@@ -30,7 +30,7 @@ class FfmpegTrackProcessor(
     }
 
     private fun runFfmpeg(input: File, output: File, config: TrackProcessingConfig): Boolean {
-        val ffmpeg = findFfmpeg() ?: return false
+        val ffmpeg = cachedFfmpeg ?: return false
         output.parentFile?.mkdirs()
         val command = FfmpegAudioFilters.buildCommand(
             input = input.absolutePath,
@@ -53,6 +53,14 @@ class FfmpegTrackProcessor(
     }
 
     companion object {
+        // Android never ships an ffmpeg binary; probing it forked two processes per track.
+        private val cachedFfmpeg: String? by lazy {
+            if (isAndroidRuntime()) null else findFfmpeg()
+        }
+
+        private fun isAndroidRuntime(): Boolean =
+            System.getProperty("java.vm.name").orEmpty().contains("Dalvik", ignoreCase = true)
+
         fun findFfmpeg(): String? {
             val names = listOf("ffmpeg", "ffmpeg.exe")
             names.forEach { name ->

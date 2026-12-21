@@ -17,6 +17,8 @@ constexpr int32_t kTapFrames = 1 << 13;
 constexpr int32_t kDelayMask = (1 << 16) - 1;
 constexpr int32_t kDelayMax = 1 << 16;
 constexpr int32_t kDelaySamples = 48000;
+// Same ceiling as the Kotlin AudioTrack paths (22000 / 32768) for both sample formats.
+constexpr float kOutputCeiling = 22000.f / 32768.f;
 
 inline float fastTanh(float x) {
     if (x >= 3.f) return 1.f;
@@ -154,6 +156,9 @@ public:
     std::atomic<bool> running{false};
     std::shared_ptr<oboe::AudioStream> input;
     std::shared_ptr<oboe::AudioStream> output;
+    // Starts at two bursts and grows one burst per underrun, up to the stream capacity.
+    std::unique_ptr<oboe::LatencyTuner> outputTuner;
+    std::atomic<oboe::LatencyTuner *> tuner{nullptr};
 
     oboe::DataCallbackResult onAudioReady(
         oboe::AudioStream *stream,
@@ -169,6 +174,9 @@ public:
                 cv.notify_one();
             }
             return oboe::DataCallbackResult::Continue;
+        }
+        if (auto *t = tuner.load(std::memory_order_acquire)) {
+            t->tune();
         }
         mix.render(audioData, numFrames, std::max(1, stream->getChannelCount()), stream->getFormat(), tap);
         return oboe::DataCallbackResult::Continue;
@@ -301,13 +309,13 @@ void MixerState::render(void *audioData, int32_t numFrames, int32_t channelCount
                 }
             }
         }
-        float out = std::clamp(wet * vg + bed * tg, -1.f, 1.f);
+        float out = std::clamp(wet * vg + bed * tg, -1.f, 1.f) * kOutputCeiling;
         if (format == oboe::AudioFormat::Float) {
             auto *dst = static_cast<float *>(audioData) + i * ch;
             for (int32_t c = 0; c < ch; ++c) dst[c] = out;
         } else {
             auto *dst = static_cast<int16_t *>(audioData) + i * ch;
-            const auto sample = static_cast<int16_t>(out * 22000.f);
+            const auto sample = static_cast<int16_t>(out * 32768.f);
             for (int32_t c = 0; c < ch; ++c) dst[c] = sample;
         }
     }
@@ -371,6 +379,8 @@ void closeAll() {
     }
     if (gEngine.output) {
         gEngine.output->stop();
+        gEngine.tuner.store(nullptr, std::memory_order_release);
+        gEngine.outputTuner.reset();
         gEngine.output->close();
         gEngine.output.reset();
     }
@@ -405,6 +415,8 @@ Java_com_swaralab_engine_audio_OboeMic_nativeStart(
         return 0;
     }
     if (monitor == JNI_TRUE && openOne(gEngine.output, oboe::Direction::Output, sampleRate, false)) {
+        gEngine.outputTuner = std::make_unique<oboe::LatencyTuner>(*gEngine.output);
+        gEngine.tuner.store(gEngine.outputTuner.get(), std::memory_order_release);
         return 2;
     }
     return 1;

@@ -23,6 +23,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -193,6 +194,15 @@ private val listeningRoutes = listOf(
     GearRoute.BLUETOOTH,
     GearRoute.SPEAKER,
 )
+
+/**
+ * Gives [content] its own recomposition scope. Meter and playhead state change
+ * every 95-250 ms; read directly in [StudioRoute] they recompose the whole screen.
+ */
+@Composable
+private fun ColumnScope.FastStateScope(content: @Composable ColumnScope.() -> Unit) {
+    content()
+}
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -693,7 +703,7 @@ fun StudioRoute(
     }
 
     Column(modifier.fillMaxSize().studioAtmosphere(BoothRoom.STAGE, dim = isCapturing)) {
-    if (showKaraoke) {
+    if (showKaraoke) FastStateScope {
         val engine by viewModel.audio.state.collectAsState()
         if (state.kind == SessionKind.PRACTICE && stageTake !is StageTakeState.Error) {
             val lyric = state.lines.getOrNull(state.lyricHighlight.lineIndex.coerceAtLeast(0))?.text
@@ -889,15 +899,17 @@ fun StudioRoute(
             onRedo = viewModel::redoEdit,
             onExport = onPublish,
         )
-        TimelineOverview(
-            takes = state.takes,
-            durationMs = studioDurationMs(state),
-            positionMs = mixPosition,
-            punchStartMs = state.punchStartMs,
-            punchEndMs = state.punchEndMs,
-            onSeek = viewModel::seekMix,
-            onMoveClip = viewModel::moveTake,
-        )
+        FastStateScope {
+            TimelineOverview(
+                takes = state.takes,
+                durationMs = studioDurationMs(state),
+                positionMs = mixPosition,
+                punchStartMs = state.punchStartMs,
+                punchEndMs = state.punchEndMs,
+                onSeek = viewModel::seekMix,
+                onMoveClip = viewModel::moveTake,
+            )
+        }
         LiveVocalMonitorCard(audioStateFlow = viewModel.audio.state)
         LayersMixerCard(
             parts = state.parts,
@@ -1473,22 +1485,24 @@ fun StudioRoute(
     }
     if (!showKaraoke) {
         val stickyTake = state.takes.firstOrNull { it.preferred } ?: state.takes.firstOrNull()
-        EditorTransportBar(
-            isPlaying = playingRelativePath != null,
-            positionMs = mixPosition,
-            durationMs = studioDurationMs(state),
-            takeLabel = stickyTake?.label,
-            takeDurationText = stickyTake?.durationText,
-            onPlayPause = {
-                if (playingRelativePath != null) {
-                    viewModel.stopMixPlayback()
-                } else {
-                    viewModel.hearPreferredWithTrack()
-                }
-            },
-            onSeek = viewModel::seekMix,
-            onMixSave = if (stickyTake != null) onPublish else null,
-        )
+        FastStateScope {
+            EditorTransportBar(
+                isPlaying = playingRelativePath != null,
+                positionMs = mixPosition,
+                durationMs = studioDurationMs(state),
+                takeLabel = stickyTake?.label,
+                takeDurationText = stickyTake?.durationText,
+                onPlayPause = {
+                    if (playingRelativePath != null) {
+                        viewModel.stopMixPlayback()
+                    } else {
+                        viewModel.hearPreferredWithTrack()
+                    }
+                },
+                onSeek = viewModel::seekMix,
+                onMixSave = if (stickyTake != null) onPublish else null,
+            )
+        }
         RecordingControlBar(
         audioStateFlow = viewModel.audio.state,
         stageNote = state.stageNote,

@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 
@@ -21,20 +22,37 @@ class TakeRecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A null intent is an OS restart after the process died. The engine
+        // died with it, so there is no take to protect; Android 14+ also
+        // forbids starting a microphone service from the background.
+        if (intent == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         ensureChannel()
-        val notification = buildNotification()
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
-        if (intent?.action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), serviceType)
+        } catch (error: RuntimeException) {
+            // ForegroundServiceStartNotAllowedException (API 31+) and the API 34+
+            // SecurityException when the mic permission or foreground state is
+            // gone. Recording continues while the app is visible; only the
+            // lock-screen protection is lost, which must not crash the app.
+            Log.w(TAG, "Could not promote take service to foreground", error)
+            started = false
             stopSelf()
             return START_NOT_STICKY
         }
-        return START_STICKY
+        // startForegroundService() requires startForeground() first, even for a stop request.
+        if (intent.action == ACTION_STOP) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        return START_NOT_STICKY
     }
 
     private fun ensureChannel() {
@@ -70,6 +88,7 @@ class TakeRecordingService : Service() {
     }
 
     companion object {
+        private const val TAG = "TakeRecordingService"
         private const val CHANNEL_ID = "swaralab.take"
         private const val NOTIFICATION_ID = 48
         const val ACTION_START = "com.swaralab.app.action.TAKE_RECORDING_START"
@@ -78,9 +97,14 @@ class TakeRecordingService : Service() {
         private var started = false
 
         fun start(context: Context) {
-            started = true
             val intent = Intent(context.applicationContext, TakeRecordingService::class.java).setAction(ACTION_START)
-            context.applicationContext.startForegroundService(intent)
+            try {
+                context.applicationContext.startForegroundService(intent)
+                started = true
+            } catch (error: RuntimeException) {
+                // Background-start restrictions (API 31+); the take still records in the foreground.
+                Log.w(TAG, "Could not start take service", error)
+            }
         }
 
         fun stop(context: Context) {

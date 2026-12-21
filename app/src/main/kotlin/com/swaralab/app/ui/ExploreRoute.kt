@@ -70,7 +70,7 @@ fun ExploreRoute(
         )
         CompactChoiceCard(
             title = "Voice Gym — learn to sing",
-            body = "New to singing? Match the drone to sing in tune, climb the sargam ladder, and lock into the beat with gentle guided exercises.",
+            body = "New to singing? Match the drone, climb the sargam ladder, and lock into the beat with guided exercises.",
             onClick = onVoiceGym,
             accent = SwaraColors.Rose,
             accentWash = SwaraColors.RoseWash,

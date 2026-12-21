@@ -82,7 +82,13 @@ class SwaraLabGraph(context: Context) {
     val accounts: AccountRepository by lazy { FileAccountRepository(File(filesDir, AppStorage.ACCOUNTS)) }
     val audio: AudioEngine by lazy { AndroidAudioEngine(projectsDir, ids, appContext = appContext) }
     val playback by lazy { PlaybackManager(appContext) }
-    val render: RenderEngine by lazy { WavMixRenderEngine(projectsDir) }
+    private val renderEngine = lazy { WavMixRenderEngine(projectsDir) }
+    val render: RenderEngine by renderEngine
+
+    /** Frees rebuildable caches when Android reports memory pressure. */
+    fun trimMemory() {
+        if (renderEngine.isInitialized()) renderEngine.value.releaseCaches()
+    }
 
     val createSession by lazy { CreateSession(reducer, sessions) }
     val listSessions by lazy { ListSessions(sessions) }

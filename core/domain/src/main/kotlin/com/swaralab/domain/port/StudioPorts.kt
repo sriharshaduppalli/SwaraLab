@@ -186,6 +186,9 @@ interface AudioEngine {
 
     fun applyVocalChainMonitor(chain: VocalChain, voiceGain: Float = 1f, trackGain: Float = 0.8f) {}
 
+    /** Silences the live voice monitor without touching the recorded take. */
+    fun setMonitorMuted(muted: Boolean) {}
+
     /** Next [startTake] appends dry PCM onto this session-relative WAV. */
     fun enableDraftMode(draftPath: String) {}
 

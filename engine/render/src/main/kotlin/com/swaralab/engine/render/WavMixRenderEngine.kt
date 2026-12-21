@@ -59,6 +59,14 @@ class WavMixRenderEngine(
     @Volatile
     private var cachedWarpedBacking: SoftReference<WarpedBackingEntry>? = null
 
+    /**
+     * Drops the warped-backing cache. The low-memory killer does not wait for a
+     * GC to clear soft references, so the app releases it when the OS asks.
+     */
+    fun releaseCaches() {
+        cachedWarpedBacking = null
+    }
+
     override suspend fun export(
         document: SessionDocument,
         request: ExportRequest,
