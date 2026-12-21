@@ -871,7 +871,24 @@ class StudioViewModel(
      */
     fun recheckAudioRoute() {
         val detected = runCatching { detectRoute?.invoke() }.getOrNull() ?: return
-        if (audio.state.value.status.isLive()) return
+        if (audio.state.value.status.isLive()) {
+            // Unplugging mid-take would send the monitored voice out of the
+            // speaker straight back into the mic. Keep recording, drop the monitor.
+            val armedPrivate = uiState.value?.route.let {
+                it == GearRoute.WIRED || it == GearRoute.USB || it == GearRoute.BLUETOOTH
+            }
+            if (!armedPrivate) return
+            val privateOutput = detected == GearRoute.WIRED || detected == GearRoute.USB ||
+                detected == GearRoute.BLUETOOTH
+            audio.setMonitorMuted(!privateOutput)
+            stageNote = if (privateOutput) {
+                null
+            } else {
+                "Headphones disconnected. Your voice is muted in the speaker to stop feedback; the take is still recording."
+            }
+            uiState.value = uiState.value?.copy(stageNote = stageNote)
+            return
+        }
         if (detected == uiState.value?.route) return
         stageNote = null
         selectRoute(detected)

@@ -5,6 +5,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.pager.HorizontalPager
@@ -19,6 +21,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +62,7 @@ import com.swaralab.app.ui.OnboardingRoute
 import com.swaralab.app.ui.TrendingRoute
 import com.swaralab.app.ui.VoiceGymRoute
 import com.swaralab.app.ui.importStudioRoute
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import com.swaralab.domain.port.AnalyticsEvent
 import com.swaralab.domain.usecase.ImportBackingTrack
@@ -193,12 +199,22 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
         )
         return@CompositionLocalProvider
     }
+    val tabs = listOf(
+        copy.tabHome to SwaraMark.BOOTH,
+        copy.tabNew to SwaraMark.EXPLORE,
+        copy.tabTrending to SwaraMark.TRENDING,
+        copy.tabMentors to SwaraMark.MENTORS,
+        copy.tabLibrary to SwaraMark.SONGS,
+        copy.tabYou to SwaraMark.PROFILE,
+    )
+    // Tablets, foldables and Chromebooks: six tabs fit a side rail, not a bottom bar.
+    val useRail = LocalConfiguration.current.screenWidthDp >= RAIL_MIN_WIDTH_DP
     Scaffold(
         containerColor = SwaraColors.Paper,
         contentColor = SwaraColors.Ink,
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
-            if (showTabs) {
+            if (showTabs && !useRail) {
                 Column {
                 Box(
                     Modifier
@@ -220,99 +236,56 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                         unselectedIconColor = SwaraColors.Muted,
                         unselectedTextColor = SwaraColors.Muted,
                     )
-                    NavigationBarItem(
-                        selected = tabPager.currentPage == 0,
-                        onClick = { openTab(0) },
-                        modifier = Modifier.semantics { contentDescription = copy.tabHome },
-                        icon = {
-                            SwaraMarkIcon(
-                                SwaraMark.BOOTH,
-                                tabPager.currentPage == 0,
-                                selectedColor = SwaraColors.Teal,
-                            )
-                        },
-                        label = { Text(copy.tabHome) },
-                        colors = tabNav,
-                    )
-                    NavigationBarItem(
-                        selected = tabPager.currentPage == 1,
-                        onClick = { openTab(1) },
-                        modifier = Modifier.semantics { contentDescription = copy.tabNew },
-                        icon = {
-                            SwaraMarkIcon(
-                                SwaraMark.EXPLORE,
-                                tabPager.currentPage == 1,
-                                selectedColor = SwaraColors.Teal,
-                            )
-                        },
-                        label = { Text(copy.tabNew) },
-                        colors = tabNav,
-                    )
-                    NavigationBarItem(
-                        selected = tabPager.currentPage == 2,
-                        onClick = { openTab(2) },
-                        modifier = Modifier.semantics { contentDescription = copy.tabTrending },
-                        icon = {
-                            SwaraMarkIcon(
-                                SwaraMark.TRENDING,
-                                tabPager.currentPage == 2,
-                                selectedColor = SwaraColors.Teal,
-                            )
-                        },
-                        label = { Text(copy.tabTrending) },
-                        colors = tabNav,
-                    )
-                    NavigationBarItem(
-                        selected = tabPager.currentPage == 3,
-                        onClick = { openTab(3) },
-                        modifier = Modifier.semantics { contentDescription = copy.tabMentors },
-                        icon = {
-                            SwaraMarkIcon(
-                                SwaraMark.MENTORS,
-                                tabPager.currentPage == 3,
-                                selectedColor = SwaraColors.Teal,
-                            )
-                        },
-                        label = { Text(copy.tabMentors) },
-                        colors = tabNav,
-                    )
-                    NavigationBarItem(
-                        selected = tabPager.currentPage == 4,
-                        onClick = { openTab(4) },
-                        modifier = Modifier.semantics { contentDescription = copy.tabLibrary },
-                        icon = {
-                            SwaraMarkIcon(
-                                SwaraMark.SONGS,
-                                tabPager.currentPage == 4,
-                                selectedColor = SwaraColors.Teal,
-                            )
-                        },
-                        label = { Text(copy.tabLibrary) },
-                        colors = tabNav,
-                    )
-                    NavigationBarItem(
-                        selected = tabPager.currentPage == 5,
-                        onClick = { openTab(5) },
-                        modifier = Modifier.semantics { contentDescription = copy.tabYou },
-                        icon = {
-                            SwaraMarkIcon(
-                                SwaraMark.PROFILE,
-                                tabPager.currentPage == 5,
-                                selectedColor = SwaraColors.Teal,
-                            )
-                        },
-                        label = { Text(copy.tabYou) },
-                        colors = tabNav,
-                    )
+                    tabs.forEachIndexed { index, (label, mark) ->
+                        NavigationBarItem(
+                            selected = tabPager.currentPage == index,
+                            onClick = { openTab(index) },
+                            modifier = Modifier.semantics { contentDescription = label },
+                            icon = {
+                                SwaraMarkIcon(mark, tabPager.currentPage == index, selectedColor = SwaraColors.Teal)
+                            },
+                            label = { Text(label, maxLines = 1) },
+                            colors = tabNav,
+                        )
+                    }
                 }
                 }
             }
         },
     ) { padding ->
+        Row(Modifier.padding(padding)) {
+        if (showTabs && useRail) {
+            NavigationRail(
+                containerColor = SwaraColors.Card.copy(alpha = 0.92f),
+                windowInsets = WindowInsets(0, 0, 0, 0),
+            ) {
+                val railColors = NavigationRailItemDefaults.colors(
+                    selectedIconColor = SwaraColors.Teal,
+                    selectedTextColor = SwaraColors.Teal,
+                    indicatorColor = SwaraColors.TealWash,
+                    unselectedIconColor = SwaraColors.Muted,
+                    unselectedTextColor = SwaraColors.Muted,
+                )
+                Spacer(Modifier.weight(1f))
+                tabs.forEachIndexed { index, (label, mark) ->
+                    NavigationRailItem(
+                        selected = tabPager.currentPage == index,
+                        onClick = { openTab(index) },
+                        modifier = Modifier.semantics { contentDescription = label },
+                        icon = {
+                            SwaraMarkIcon(mark, tabPager.currentPage == index, selectedColor = SwaraColors.Teal)
+                        },
+                        label = { Text(label, maxLines = 1) },
+                        colors = railColors,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+            }
+        }
         NavHost(
             navController = nav,
             startDestination = Routes.HOME,
-            modifier = Modifier.padding(padding),
+            modifier = Modifier.weight(1f),
         ) {
             composable(Routes.HOME) {
                 HorizontalPager(
@@ -558,7 +531,10 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                 )
             }
         }
+        }
     }
     }
     }
 }
+
+private const val RAIL_MIN_WIDTH_DP = 600

@@ -44,11 +44,16 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -153,6 +158,10 @@ class AndroidAudioEngine(
 
     @Volatile
     private var draftModePath: String? = null
+
+    /** Voice monitor silenced because headphones left mid-take; the dry take keeps recording. */
+    @Volatile
+    private var monitorMuted = false
 
     // ---- Audio focus: notifications and other apps kept pausing playback mid-song ----
     private val audioManager: AudioManager? =
@@ -532,8 +541,15 @@ class AndroidAudioEngine(
 
     override fun getDraftPath(): String? = draftModePath
 
+    override fun setMonitorMuted(muted: Boolean) {
+        if (monitorMuted == muted) return
+        monitorMuted = muted
+        pushMonitor()
+    }
+
     private fun pushMonitor() {
-        OboeMic.setMonitor(liveChain.reverb, liveChain.delay, liveChain.voiceGain, liveChain.trackGain)
+        val voice = if (monitorMuted) 0f else liveChain.voiceGain
+        OboeMic.setMonitor(liveChain.reverb, liveChain.delay, voice, liveChain.trackGain)
     }
 
     override suspend fun prepareProcessedTrack(
@@ -1120,6 +1136,7 @@ class AndroidAudioEngine(
         releaseClickTrack()
         releaseMonitorTrack()
         releaseCaptureEffects()
+        monitorMuted = false
         states.update {
             it.copy(
                 status = EngineStatus.ARMED,
@@ -1169,7 +1186,6 @@ class AndroidAudioEngine(
             loop = loop,
             startMs = startMs,
             durationMs = durationMs,
-            asBacking = false,
             request = request,
         )
     }
@@ -1185,29 +1201,152 @@ class AndroidAudioEngine(
     ): Unit = withPlaybackRequest(
         sessionId, vocalRelativePath, toggle = true, hasBacking = !backingRelativePath.isNullOrBlank(),
     ) { request ->
-        val vocalStarted = openPlayer(
-            sessionId = sessionId,
-            relativePath = vocalRelativePath,
-            loop = false,
-            startMs = vocalStartMs,
-            durationMs = vocalDurationMs,
-            asBacking = false,
-            request = request,
-        )
-        if (!vocalStarted) return@withPlaybackRequest false
-        if (!backingRelativePath.isNullOrBlank()) {
-            val backingStarted = openPlayer(
-                sessionId = sessionId,
-                relativePath = backingRelativePath,
-                loop = loopBacking,
-                startMs = backingStartMs,
-                durationMs = 0L,
-                asBacking = true,
-                request = request,
-            )
-            playback.setHasBacking(request, backingStarted)
+        val context = currentCoroutineContext()
+        val vocalFile = File(File(projectsRoot, sessionId), vocalRelativePath)
+        val backingFile = backingRelativePath?.takeIf { it.isNotBlank() }
+            ?.let { File(File(projectsRoot, sessionId), it) }
+        if (!playback.isCurrent(request)) return@withPlaybackRequest false
+        // Both players decode and seek in parallel, then start back-to-back.
+        // Starting the vocal before the backing had even prepared left the
+        // song 40-180 ms behind the singer on review.
+        val (vocal, backing) = coroutineScope {
+            val vocalJob = async { preparePlayer(vocalFile, loop = false, startMs = vocalStartMs) }
+            val backingJob = async {
+                backingFile?.let { preparePlayer(it, loop = loopBacking, startMs = backingStartMs) }
+            }
+            try {
+                vocalJob.await() to backingJob.await()
+            } catch (error: Throwable) {
+                withContext(NonCancellable) {
+                    for (job in listOf(vocalJob, backingJob)) {
+                        job.cancel()
+                        job.join()
+                        releaseQuietly(job)
+                    }
+                }
+                throw error
+            }
         }
-        vocalStarted
+        if (vocal == null) {
+            runCatching { backing?.release() }
+            return@withPlaybackRequest false
+        }
+        var adopted = false
+        try {
+            playback.commit(request, context) {
+                if (!gainFocus(request) || !playback.isCurrent(request)) return@commit
+                if (backing != null) adoptBacking(backing, request)
+                adoptVocal(vocal, request, vocalRelativePath, vocalFile, false, vocalStartMs, vocalDurationMs)
+                adopted = true
+                if (!pausedForFocusLoss) {
+                    runCatching { backing?.start() }
+                    vocal.start()
+                }
+            }
+            playback.setHasBacking(request, adopted && backing != null)
+        } finally {
+            if (!adopted) {
+                runCatching { vocal.release() }
+                runCatching { backing?.release() }
+            }
+        }
+        adopted
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun releaseQuietly(job: Deferred<MediaPlayer?>) {
+        if (job.isCompleted && !job.isCancelled) {
+            runCatching { job.getCompleted()?.release() }
+        }
+    }
+
+    /** Prepared and seeked to [startMs], not started. Null when the file cannot play. */
+    private suspend fun preparePlayer(file: File, loop: Boolean, startMs: Long): MediaPlayer? {
+        if (!file.isFile) return null
+        val player = MediaPlayer()
+        var ready = false
+        try {
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            player.setDataSource(file.absolutePath)
+            player.isLooping = loop
+            awaitPrepared(player)
+            val seek = startMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            if (seek > 0) awaitSeek(player, seek)
+            ready = true
+            return player
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return null
+        } finally {
+            if (!ready) runCatching { player.release() }
+        }
+    }
+
+    private suspend fun awaitSeek(player: MediaPlayer, positionMs: Int) {
+        try {
+            withTimeoutOrNull(SEEK_TIMEOUT_MS) {
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    player.setOnSeekCompleteListener {
+                        if (continuation.isActive) continuation.resume(Unit)
+                    }
+                    player.seekTo(positionMs)
+                }
+            }
+        } finally {
+            player.setOnSeekCompleteListener(null)
+        }
+    }
+
+    /** Called under [PlaybackRequests.commit]. */
+    private fun adoptBacking(player: MediaPlayer, request: PlaybackRequests.Request) {
+        player.setOnErrorListener { _, _, _ ->
+            playback.stop(request)
+            true
+        }
+        backingPlayer = player
+        player.setVolume(playbackVolume, playbackVolume)
+    }
+
+    /** Called under [PlaybackRequests.commit]; the caller starts the player. */
+    private fun adoptVocal(
+        player: MediaPlayer,
+        request: PlaybackRequests.Request,
+        relativePath: String,
+        file: File,
+        loop: Boolean,
+        startMs: Long,
+        durationMs: Long,
+    ) {
+        player.setOnErrorListener { _, _, _ ->
+            playback.stop(request)
+            true
+        }
+        if (!loop) player.setOnCompletionListener { playback.stop(request) }
+        mediaPlayer = player
+        player.setVolume(playbackVolume, playbackVolume)
+        states.update {
+            it.copy(
+                playingRelativePath = relativePath,
+                metrics = VocalMetrics(),
+                positionMs = startMs.coerceAtLeast(0L),
+            )
+        }
+        if (durationMs > 0L && !loop) {
+            playbackStopJob = scope.launch {
+                delay(durationMs)
+                playback.stop(request)
+            }
+        }
+        startPlaybackClock(player, request)
+        if (file.extension.equals("wav", ignoreCase = true) && file.length() > 44L) {
+            startWavPlaybackMeter(file, player, request)
+        }
     }
 
     private suspend fun withPlaybackRequest(
@@ -1373,67 +1512,27 @@ class AndroidAudioEngine(
         loop: Boolean,
         startMs: Long,
         durationMs: Long,
-        asBacking: Boolean,
         request: PlaybackRequests.Request,
     ): Boolean {
         val context = currentCoroutineContext()
         val file = File(File(projectsRoot, sessionId), relativePath)
         if (!file.isFile || !playback.isCurrent(request)) return false
-        val player = MediaPlayer()
+        // Cancellable preparation keeps Stop responsive and releases a
+        // preparing player without allowing it to start afterwards.
+        val player = preparePlayer(file, loop, startMs) ?: return false
         var adopted = false
         try {
-            player.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build(),
-            )
-            player.setDataSource(file.absolutePath)
-            player.isLooping = loop
-            // Cancellable preparation keeps Stop responsive and releases a
-            // preparing player without allowing it to start afterwards.
-            awaitPrepared(player)
             playback.commit(request, context) {
                 if (!gainFocus(request) || !playback.isCurrent(request)) return@commit
-                player.setOnErrorListener { _, _, _ ->
-                    playback.stop(request)
-                    true
-                }
-                if (!loop && !asBacking) {
-                    player.setOnCompletionListener { playback.stop(request) }
-                }
-                val seek = startMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-                if (seek > 0) player.seekTo(seek)
-                if (asBacking) backingPlayer = player else mediaPlayer = player
+                adoptVocal(player, request, relativePath, file, loop, startMs, durationMs)
                 adopted = true
-                player.setVolume(playbackVolume, playbackVolume)
                 if (!pausedForFocusLoss) player.start()
-                if (!asBacking) {
-                    states.update {
-                        it.copy(
-                            playingRelativePath = relativePath,
-                            metrics = VocalMetrics(),
-                            positionMs = seek.toLong(),
-                        )
-                    }
-                    if (durationMs > 0L && !loop) {
-                        playbackStopJob = scope.launch {
-                            delay(durationMs)
-                            playback.stop(request)
-                        }
-                    }
-                    startPlaybackClock(player, request)
-                    if (file.extension.equals("wav", ignoreCase = true) && file.length() > 44L) {
-                        startWavPlaybackMeter(file, player, request)
-                    }
-                }
             }
             return adopted
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Preserve a vocal preview when an optional backing file cannot
-            // prepare. Once adopted, any failure must stop the whole request.
+            // Once adopted, any failure must stop the whole request.
             if (adopted) playback.stop(request)
             return false
         } finally {
@@ -1608,6 +1707,7 @@ class AndroidAudioEngine(
         releaseClickTrack()
         releaseMonitorTrack()
         releaseCaptureEffects()
+        monitorMuted = false
         states.value = AudioEngineState(transportConnected = true)
     }
 
@@ -1684,6 +1784,7 @@ class AndroidAudioEngine(
         delay: Float,
     ) {
         val track = monitorTrack ?: return
+        if (monitorMuted) return
         val wet = ByteBuffer.allocate(length * 2).order(ByteOrder.LITTLE_ENDIAN)
         var idx = delayIndex[0]
         var rev = reverbState[0]
@@ -1763,3 +1864,5 @@ class AndroidAudioEngine(
         raf.write(header.array())
     }
 }
+
+private const val SEEK_TIMEOUT_MS = 1_500L

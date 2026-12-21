@@ -280,7 +280,7 @@ fun TrendingRoute(
         ) {
             PageHero(
                 title = copy.tabTrending,
-                body = "Want a real song? Tap Hear the recording on vintage open-license tracks. Preview practice / Preview guide only play a SwaraLab synth bed (tanpura + scale) — not film or classical studio vocals.",
+                body = "Want a real song? Tap Hear original on vintage open-license tracks. Preview bed / Preview guide only play a SwaraLab synth bed (tanpura + scale) — not film or classical studio vocals.",
                 accent = SwaraColors.Rose,
             )
             if (refreshing) {
@@ -509,7 +509,7 @@ private fun ColumnScope.SongCard(
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (song.isRemote) SwaraColors.Rose else SwaraColors.Teal,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (!song.isRemote) {
@@ -542,9 +542,10 @@ private fun ColumnScope.SongCard(
                                 when {
                                     previewing -> "■ Stop"
                                     preparing -> "■ Cancel"
-                                    song.isRemote -> "▶ Hear original recording"
-                                    song.classicId != null -> "▶ Preview synth guide (not original)"
-                                    else -> "▶ Preview synth bed (not a song)"
+                                    // The line above already says it is a synth bed, not the original.
+                                    song.isRemote -> "▶ Hear original"
+                                    song.classicId != null -> "▶ Preview guide"
+                                    else -> "▶ Preview bed"
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

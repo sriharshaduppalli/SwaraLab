@@ -810,7 +810,8 @@ fun CompactChoiceCard(
                 text = body,
                 style = MaterialTheme.typography.bodyMedium,
                 color = SwaraColors.Muted,
-                maxLines = 3,
+                // Room for large system font sizes without cutting a sentence mid-word.
+                maxLines = 5,
                 overflow = TextOverflow.Ellipsis,
             )
         }
