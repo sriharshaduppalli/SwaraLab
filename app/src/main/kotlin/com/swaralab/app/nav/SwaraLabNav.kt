@@ -467,6 +467,7 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                             if (active) TakeRecordingService.start(context) else TakeRecordingService.stop(context)
                         }
                     },
+                    stopTakeRequests = TakeRecordingService.stopTakeRequests,
                     initialLyricTextScale = graph.appSettings.lyricTextScale(),
                     onLyricTextScale = { graph.appSettings.setLyricTextScale(it) },
                     updateVocalSyncOffset = graph.updateVocalSyncOffset,

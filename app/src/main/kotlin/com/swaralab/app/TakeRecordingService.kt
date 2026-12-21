@@ -13,6 +13,10 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 
 /**
  * Sticky mic session while a take is live so lock-screen and brief app switches
@@ -48,9 +52,20 @@ class TakeRecordingService : Service() {
             return START_NOT_STICKY
         }
         // startForegroundService() requires startForeground() first, even for a stop request.
-        if (intent.action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        when (intent.action) {
+            ACTION_STOP -> {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            // The stage stops the take, which in turn stops this service. With no
+            // stage listening the take is already gone, so only the service remains.
+            ACTION_FINISH_TAKE -> if (finishRequests.subscriptionCount.value == 0) {
+                started = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            } else {
+                finishRequests.tryEmit(Unit)
+            }
         }
         return START_NOT_STICKY
     }
@@ -75,11 +90,18 @@ class TakeRecordingService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val finish = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, TakeRecordingService::class.java).setAction(ACTION_FINISH_TAKE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.recording_notification_title))
             .setContentText(getString(R.string.recording_notification_body))
             .setSmallIcon(R.drawable.ic_stat_record)
             .setContentIntent(launch)
+            .addAction(R.drawable.ic_stat_record, getString(R.string.recording_notification_stop), finish)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -93,8 +115,17 @@ class TakeRecordingService : Service() {
         private const val NOTIFICATION_ID = 48
         const val ACTION_START = "com.swaralab.app.action.TAKE_RECORDING_START"
         const val ACTION_STOP = "com.swaralab.app.action.TAKE_RECORDING_STOP"
+        private const val ACTION_FINISH_TAKE = "com.swaralab.app.action.TAKE_RECORDING_FINISH"
         @Volatile
         private var started = false
+
+        private val finishRequests = MutableSharedFlow<Unit>(
+            extraBufferCapacity = 1,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+
+        /** Emits when the singer taps Stop in the recording notification. */
+        val stopTakeRequests: SharedFlow<Unit> = finishRequests.asSharedFlow()
 
         fun start(context: Context) {
             val intent = Intent(context.applicationContext, TakeRecordingService::class.java).setAction(ACTION_START)

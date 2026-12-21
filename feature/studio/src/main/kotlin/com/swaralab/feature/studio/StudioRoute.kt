@@ -163,10 +163,12 @@ import com.swaralab.ui.SwaraColors
 import com.swaralab.ui.studioAtmosphere
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -240,6 +242,7 @@ fun StudioRoute(
     onBack: () -> Unit,
     onPublish: () -> Unit,
     onCaptureActive: (Boolean) -> Unit = {},
+    stopTakeRequests: Flow<Unit> = emptyFlow(),
     updateVocalSyncOffset: UpdateVocalSyncOffset? = null,
     initialSing: String = "",
     initialLyricTextScale: Float = 1f,
@@ -372,6 +375,10 @@ fun StudioRoute(
     BackHandler(showMicRationale || showReadRationale) {
         showMicRationale = false
         showReadRationale = false
+    }
+
+    LaunchedEffect(stopTakeRequests) {
+        stopTakeRequests.collect { viewModel.stopLiveTake() }
     }
 
     DisposableEffect(isCapturing) {

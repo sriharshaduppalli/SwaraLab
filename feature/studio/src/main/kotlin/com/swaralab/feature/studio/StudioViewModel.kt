@@ -1323,7 +1323,10 @@ class StudioViewModel(
         }
     }
 
-    fun toggleRecording() {
+    /** Stop requested from outside the stage, e.g. the recording notification. */
+    fun stopLiveTake() = toggleRecording(startIfIdle = false)
+
+    fun toggleRecording(startIfIdle: Boolean = true) {
         viewModelScope.launch {
             val current = uiState.value ?: return@launch
             if (audio.state.value.status.isLive()) {
@@ -1395,7 +1398,7 @@ class StudioViewModel(
                 }
                 refresh()
             } else {
-                if (recoverableDraftState.value != null) return@launch
+                if (!startIfIdle || recoverableDraftState.value != null) return@launch
                 liveHits = 0
                 liveAttempts = 0
                 liveLowHz = 0f
