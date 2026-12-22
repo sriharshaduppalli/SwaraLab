@@ -558,9 +558,11 @@ fun AccountRoute(
         when (page) {
             YouPageTab.TAKES -> {
                 gymProgressProvider?.invoke()?.takeIf { it.hasAnyActivity }?.let { gym ->
-                    GlassSurface(
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
+                        color = SwaraColors.Card,
+                        border = BorderStroke(1.dp, SwaraColors.Line),
                     ) {
                         Column(
                             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -659,9 +661,11 @@ fun AccountRoute(
                     Text(copy.inviteEmpty, color = SwaraColors.Muted)
                 } else {
                     booth.invites.forEach { name ->
-                        GlassSurface(
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
+                            color = SwaraColors.Card,
+                            border = BorderStroke(1.dp, SwaraColors.Line),
                         ) {
                             Text(
                                 text = name,
@@ -680,9 +684,11 @@ fun AccountRoute(
                     style = MaterialTheme.typography.titleMedium,
                     color = SwaraColors.Ink,
                 )
-                GlassSurface(
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
+                    color = SwaraColors.Card,
+                    border = BorderStroke(1.dp, SwaraColors.Line),
                 ) {
                     Column(
                         Modifier.padding(16.dp),
@@ -820,9 +826,11 @@ fun AccountRoute(
                     color = SwaraColors.Ink,
                 )
                 val storageSubtitle = if (usedMb > 0L) "$usedMb MB used · ${copy.storageBody}" else copy.storageBody
-                GlassSurface(
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
+                    color = SwaraColors.Card,
+                    border = BorderStroke(1.dp, SwaraColors.Line),
                 ) {
                     Column {
                         GroupedSettingsRow(copy.storage, storageSubtitle) { onStorage() }
@@ -842,9 +850,11 @@ fun AccountRoute(
                     style = MaterialTheme.typography.titleMedium,
                     color = SwaraColors.Ink,
                 )
-                GlassSurface(
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
+                    color = SwaraColors.Card,
+                    border = BorderStroke(1.dp, SwaraColors.Line),
                 ) {
                     Column {
                         GroupedSettingsRow(copy.about) { aboutOpen = true }
