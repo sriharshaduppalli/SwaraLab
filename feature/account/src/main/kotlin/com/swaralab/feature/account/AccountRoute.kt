@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -416,13 +418,16 @@ fun AccountRoute(
     val booth by viewModel.stats.collectAsState()
     val inviteStatus by viewModel.status.collectAsState()
     val notice by viewModel.notice.collectAsState()
+    val usedMb by viewModel.usedMb.collectAsState()
     var aboutOpen by remember { mutableStateOf(false) }
     var privacyOpen by remember { mutableStateOf(false) }
     var licensesOpen by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<SessionSummary?>(null) }
+    var accountExpanded by remember { mutableStateOf(false) }
     val signedIn = form.signedIn
     val copy = LocalAppCopy.current
     var page by remember { mutableStateOf(YouPageTab.TAKES) }
-    var setFilter by remember { mutableStateOf<SessionKind?>(SessionKind.SONG) }
+    var setFilter by remember { mutableStateOf<SessionKind?>(null) }
     var showActivity by remember { mutableStateOf(false) }
     var showEdit by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -527,25 +532,12 @@ fun AccountRoute(
             songs = booth.songs,
             takes = booth.takes,
             kept = booth.kept,
+            inTunePercent = booth.inTunePercent,
             unread = booth.unread,
             gymStreak = gymProgressProvider?.invoke()?.streakDays ?: 0,
             onEdit = { showEdit = true },
             onActivity = { showActivity = true },
         )
-        Text(
-            text = copy.rightsNote,
-            style = MaterialTheme.typography.bodyMedium,
-            color = SwaraColors.Muted,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            StatPill(copy.songs, booth.songs.toString(), Modifier.weight(1f))
-            StatPill(copy.takes, booth.takes.toString(), Modifier.weight(1f))
-            StatPill(
-                copy.inTune,
-                if (booth.inTunePercent > 0) "${booth.inTunePercent}%" else "—",
-                Modifier.weight(1f),
-            )
-        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             YouPageTab.entries.forEach { tab ->
                 FilterChip(
@@ -556,7 +548,7 @@ fun AccountRoute(
                             when (tab) {
                                 YouPageTab.TAKES -> copy.takes
                                 YouPageTab.DUETS -> copy.duets
-                                YouPageTab.STUDIO -> copy.studio
+                                YouPageTab.STUDIO -> copy.settings
                             },
                         )
                     },
@@ -565,6 +557,30 @@ fun AccountRoute(
         }
         when (page) {
             YouPageTab.TAKES -> {
+                gymProgressProvider?.invoke()?.takeIf { it.hasAnyActivity }?.let { gym ->
+                    GlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(text = "Voice Gym", style = MaterialTheme.typography.titleMedium, color = SwaraColors.Ink)
+                            Text(
+                                text = buildList {
+                                    add("🔥 ${gym.streakDays}-day streak (best ${gym.bestStreakDays})")
+                                    add("${gym.totalExercises} exercises")
+                                    if (gym.quickMatchBest > 0) add("Best Quick Match: ${gym.quickMatchBest}")
+                                    if (gym.sargamCompletions > 0) add("Sargam ladders: ${gym.sargamCompletions}")
+                                    if (gym.tuneSaHolds > 0) add("Sa holds: ${gym.tuneSaHolds}")
+                                }.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SwaraColors.Muted,
+                            )
+                        }
+                    }
+                }
                 // Kind filters live here now — the separate KINDS page was a
                 // redundant second session list.
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -606,13 +622,27 @@ fun AccountRoute(
                     )
                 } else {
                     setRows.take(12).forEach { row ->
-                        SessionCard(row, onOpen, onListen, onShare = {
-                            LocalTakeShare.open(
-                                context,
-                                LocalTakeShare.latestTakeFile(File(projectsDir, row.id)),
-                                row.title,
-                            )
-                        })
+                        SessionCard(
+                            row = row,
+                            onOpen = onOpen,
+                            onListen = onListen,
+                            onShare = {
+                                LocalTakeShare.open(
+                                    context,
+                                    LocalTakeShare.latestTakeFile(File(projectsDir, row.id)),
+                                    row.title,
+                                )
+                            },
+                            onDelete = { pendingDelete = row },
+                        )
+                    }
+                    if (setRows.size > 12) {
+                        Text(
+                            text = "Showing 12 of ${setRows.size}. Open Library to see all.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SwaraColors.Muted,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                        )
                     }
                 }
             }
@@ -629,142 +659,201 @@ fun AccountRoute(
                     Text(copy.inviteEmpty, color = SwaraColors.Muted)
                 } else {
                     booth.invites.forEach { name ->
-                        Text(name, style = MaterialTheme.typography.bodyLarge)
+                        GlassSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Text(
+                                text = name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = SwaraColors.Ink,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        }
                     }
                 }
                 inviteStatus?.let { Text(it, color = SwaraColors.Teal) }
             }
             YouPageTab.STUDIO -> {
-        Text(
-            text = copy.appLanguage,
-            style = MaterialTheme.typography.titleMedium,
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            AppLanguage.entries.forEach { language ->
-                FilterChip(
-                    selected = language == appLanguage,
-                    onClick = { onAppLanguage(language) },
-                    label = { Text(language.label) },
-                )
-            }
-        }
-        Text(
-            text = copy.appTheme,
-            style = MaterialTheme.typography.titleMedium,
-        )
-        ThemeSwatchGrid(selected = themeId, onSelect = onTheme)
-        gymProgressProvider?.invoke()?.takeIf { it.hasAnyActivity }?.let { gym ->
-            Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(text = "Voice Gym", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = buildList {
-                        add("🔥 ${gym.streakDays}-day streak (best ${gym.bestStreakDays})")
-                        add("${gym.totalExercises} exercises completed")
-                        if (gym.quickMatchBest > 0) add("Best Quick Match: ${gym.quickMatchBest}")
-                        if (gym.sargamCompletions > 0) add("Sargam ladders: ${gym.sargamCompletions}")
-                        if (gym.tuneSaHolds > 0) add("Sa holds: ${gym.tuneSaHolds}")
-                    }.joinToString("\n"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SwaraColors.Muted,
+                    text = "Account on this phone",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SwaraColors.Ink,
                 )
-            }
-        }
-        Text(text = copy.settings, style = MaterialTheme.typography.titleMedium)
-        SettingsRow(copy.storage, copy.storageBody) { onStorage() }
-        SettingsRow(copy.clearCache) { viewModel.clearMixCache(context.cacheDir) }
-        SettingsRow(copy.replayOnboarding, onClick = onReplayOnboarding)
-        SettingsRow(copy.about) { aboutOpen = true }
-        SettingsRow(copy.privacy) { privacyOpen = true }
-        SettingsRow(copy.licenses) { licensesOpen = true }
-        if (notice?.startsWith("cleared:") == true) {
-            Text(copy.cacheCleared, color = SwaraColors.Teal)
-        }
-        Text(
-            text = "Account on this phone",
-            style = MaterialTheme.typography.titleMedium,
-        )
-        if (signedIn != null) {
-            Text(text = signedIn.displayName, style = MaterialTheme.typography.titleLarge)
-            Text(
-                text = signedIn.email,
-                style = MaterialTheme.typography.bodyLarge,
-                color = SwaraColors.Muted,
-            )
-            Text(
-                text = "This name stays on this phone. Your songs are not uploaded.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = SwaraColors.Muted,
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = viewModel::signOut, modifier = Modifier.fillMaxWidth()) {
-                Text("Sign out")
-            }
-        } else {
-            Text(
-                text = if (form.mode == AccountMode.REGISTER) {
-                    "Optional. The studio works without an account."
-                } else {
-                    "Sign in to the account already on this phone."
-                },
-                style = MaterialTheme.typography.bodyLarge,
-                color = SwaraColors.Muted,
-            )
-            if (form.mode == AccountMode.REGISTER) {
-                OutlinedTextField(
-                    value = form.name,
-                    onValueChange = viewModel::onName,
+                GlassSurface(
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Name") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                )
-            }
-            OutlinedTextField(
-                value = form.email,
-                onValueChange = viewModel::onEmail,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text("Email") },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Email,
-                    imeAction = ImeAction.Next,
-                ),
-            )
-            OutlinedTextField(
-                value = form.password,
-                onValueChange = viewModel::onPassword,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text("Password") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done,
-                ),
-            )
-            form.error?.let { message ->
-                Text(text = message, color = MaterialTheme.colorScheme.error)
-            }
-            Button(
-                onClick = viewModel::submit,
-                enabled = !form.busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (form.mode == AccountMode.REGISTER) "Create account" else "Sign in")
-            }
-            TextButton(onClick = viewModel::switchMode, enabled = !form.busy) {
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (signedIn != null) {
+                            Text(text = signedIn.displayName, style = MaterialTheme.typography.titleLarge, color = SwaraColors.Ink)
+                            Text(
+                                text = signedIn.email,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SwaraColors.Muted,
+                            )
+                            Text(
+                                text = copy.rightsNote,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SwaraColors.Muted,
+                            )
+                            Button(onClick = viewModel::signOut, modifier = Modifier.fillMaxWidth()) {
+                                Text("Sign out")
+                            }
+                        } else {
+                            Text(
+                                text = if (accountExpanded) {
+                                    if (form.mode == AccountMode.REGISTER) {
+                                        "Optional. The studio works without an account."
+                                    } else {
+                                        "Sign in to the account already on this phone."
+                                    }
+                                } else {
+                                    copy.rightsNote
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SwaraColors.Muted,
+                            )
+                            if (!accountExpanded) {
+                                OutlinedButton(
+                                    onClick = { accountExpanded = true },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Create account or sign in")
+                                }
+                            } else {
+                                if (form.mode == AccountMode.REGISTER) {
+                                    OutlinedTextField(
+                                        value = form.name,
+                                        onValueChange = viewModel::onName,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        label = { Text("Name") },
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = form.email,
+                                    onValueChange = viewModel::onEmail,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    label = { Text("Email") },
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Email,
+                                        imeAction = ImeAction.Next,
+                                    ),
+                                )
+                                OutlinedTextField(
+                                    value = form.password,
+                                    onValueChange = viewModel::onPassword,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    label = { Text("Password") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                )
+                                form.error?.let { message ->
+                                    Text(text = message, color = MaterialTheme.colorScheme.error)
+                                }
+                                Button(
+                                    onClick = viewModel::submit,
+                                    enabled = !form.busy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(if (form.mode == AccountMode.REGISTER) "Create account" else "Sign in")
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    TextButton(onClick = viewModel::switchMode, enabled = !form.busy) {
+                                        Text(
+                                            if (form.mode == AccountMode.REGISTER) {
+                                                "Already registered? Sign in"
+                                            } else {
+                                                "New here? Create an account"
+                                            },
+                                        )
+                                    }
+                                    TextButton(onClick = { accountExpanded = false }, enabled = !form.busy) {
+                                        Text(copy.cancel)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    if (form.mode == AccountMode.REGISTER) {
-                        "Already registered? Sign in"
-                    } else {
-                        "New here? Create an account"
-                    },
+                    text = copy.appLanguage,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SwaraColors.Ink,
                 )
-            }
-        }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AppLanguage.entries.forEach { language ->
+                        FilterChip(
+                            selected = language == appLanguage,
+                            onClick = { onAppLanguage(language) },
+                            label = { Text(language.label) },
+                        )
+                    }
+                }
+                Text(
+                    text = copy.appTheme,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SwaraColors.Ink,
+                )
+                ThemeSwatchGrid(selected = themeId, onSelect = onTheme)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Storage & data",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SwaraColors.Ink,
+                )
+                val storageSubtitle = if (usedMb > 0L) "$usedMb MB used · ${copy.storageBody}" else copy.storageBody
+                GlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Column {
+                        GroupedSettingsRow(copy.storage, storageSubtitle) { onStorage() }
+                        HorizontalDivider(color = SwaraColors.Line.copy(alpha = 0.6f))
+                        GroupedSettingsRow(
+                            label = copy.clearCache,
+                            subtitle = if (notice?.startsWith("cleared:") == true) copy.cacheCleared else null,
+                            subtitleColor = if (notice?.startsWith("cleared:") == true) SwaraColors.Teal else SwaraColors.Muted,
+                        ) { viewModel.clearMixCache(context.cacheDir) }
+                        HorizontalDivider(color = SwaraColors.Line.copy(alpha = 0.6f))
+                        GroupedSettingsRow(copy.replayOnboarding, onClick = onReplayOnboarding)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "About & legal",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SwaraColors.Ink,
+                )
+                GlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Column {
+                        GroupedSettingsRow(copy.about) { aboutOpen = true }
+                        HorizontalDivider(color = SwaraColors.Line.copy(alpha = 0.6f))
+                        GroupedSettingsRow(copy.privacy) { privacyOpen = true }
+                        HorizontalDivider(color = SwaraColors.Line.copy(alpha = 0.6f))
+                        GroupedSettingsRow(copy.licenses) { licensesOpen = true }
+                    }
+                }
             }
         }
     }
@@ -859,6 +948,24 @@ fun AccountRoute(
             },
         )
     }
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete ${target.title}?") },
+            text = { Text("This removes the song and its takes from this phone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteRecording(target.id)
+                        pendingDelete = null
+                    },
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text(copy.cancel) }
+            },
+        )
+    }
 }
 
 @Composable
@@ -868,6 +975,7 @@ private fun SingerHeader(
     songs: Int,
     takes: Int,
     kept: Int,
+    inTunePercent: Int = 0,
     unread: Int,
     gymStreak: Int = 0,
     onEdit: () -> Unit,
@@ -901,7 +1009,7 @@ private fun SingerHeader(
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("$songs", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = SwaraColors.Ink)
                 Text(copy.songs, style = MaterialTheme.typography.bodySmall, color = SwaraColors.Muted)
@@ -914,6 +1022,15 @@ private fun SingerHeader(
                 Text("$kept", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = SwaraColors.Ink)
                 Text(copy.keptTakes, style = MaterialTheme.typography.bodySmall, color = SwaraColors.Muted)
             }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    if (inTunePercent > 0) "$inTunePercent%" else "—",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = SwaraColors.Ink,
+                )
+                Text(copy.inTune, style = MaterialTheme.typography.bodySmall, color = SwaraColors.Muted)
+            }
             if (gymStreak > 0) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
@@ -922,7 +1039,7 @@ private fun SingerHeader(
                         fontWeight = FontWeight.Bold,
                         color = SwaraColors.Gold,
                     )
-                    Text("Gym streak", style = MaterialTheme.typography.bodySmall, color = SwaraColors.Muted)
+                    Text("Streak", style = MaterialTheme.typography.bodySmall, color = SwaraColors.Muted)
                 }
             }
         }
@@ -967,43 +1084,29 @@ private fun formatBoothTime(timestamp: Long): String {
 }
 
 @Composable
-private fun SettingsRow(label: String, subtitle: String? = null, onClick: () -> Unit) {
-    GlassSurface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+private fun GroupedSettingsRow(
+    label: String,
+    subtitle: String? = null,
+    subtitleColor: androidx.compose.ui.graphics.Color = SwaraColors.Muted,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = SwaraColors.Ink,
+        )
+        if (!subtitle.isNullOrBlank()) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium,
-                color = SwaraColors.Ink,
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = subtitleColor,
             )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SwaraColors.Muted,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatPill(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = SwaraColors.Card,
-        border = BorderStroke(1.dp, SwaraColors.Line),
-    ) {
-        Column(
-            Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(text = value, style = MaterialTheme.typography.titleLarge, color = SwaraColors.Ink)
-            Text(text = label, style = MaterialTheme.typography.bodyMedium, color = SwaraColors.Muted)
         }
     }
 }
@@ -1014,6 +1117,7 @@ private fun SessionCard(
     onOpen: (String) -> Unit,
     onListen: (String) -> Unit = {},
     onShare: () -> Unit = {},
+    onDelete: () -> Unit = {},
 ) {
     val day = Instant.ofEpochMilli(row.updatedAtEpochMs)
         .atZone(ZoneId.systemDefault())
@@ -1035,23 +1139,18 @@ private fun SessionCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = SwaraColors.Muted,
             )
-            if (row.takeCount > 0) {
-                var menuOpen by remember { mutableStateOf(false) }
-                val copy = LocalAppCopy.current
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            var menuOpen by remember { mutableStateOf(false) }
+            val copy = LocalAppCopy.current
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (row.takeCount > 0) {
                     TextButton(onClick = { onListen(row.id) }) {
                         Text(copy.listenTake)
                     }
-                    Box {
-                        TextButton(onClick = { menuOpen = true }) { Text("···") }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text(copy.listenTake) },
-                                onClick = {
-                                    menuOpen = false
-                                    onListen(row.id)
-                                },
-                            )
+                }
+                Box {
+                    TextButton(onClick = { menuOpen = true }) { Text("···") }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (row.takeCount > 0) {
                             DropdownMenuItem(
                                 text = { Text(copy.shareTake) },
                                 onClick = {
@@ -1059,14 +1158,21 @@ private fun SessionCard(
                                     onShare()
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Text(copy.openStage) },
-                                onClick = {
-                                    menuOpen = false
-                                    onOpen(row.id)
-                                },
-                            )
                         }
+                        DropdownMenuItem(
+                            text = { Text(copy.openStage) },
+                            onClick = {
+                                menuOpen = false
+                                onOpen(row.id)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                        )
                     }
                 }
             }
