@@ -342,6 +342,9 @@ bool openOne(
         ->setDataCallback(&gEngine)
         ->setErrorCallback(&gEngine);
     if (direction == oboe::Direction::Input) {
+        // Shared input avoids reserving exclusive MMAP buffers that starve
+        // MediaPlayer playback on many Android phones during Sing.
+        builder.setSharingMode(oboe::SharingMode::Shared);
         builder.setInputPreset(
             voicePerformance ? oboe::InputPreset::VoicePerformance : oboe::InputPreset::Unprocessed
         );
