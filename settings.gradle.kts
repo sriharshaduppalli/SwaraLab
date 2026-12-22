@@ -50,6 +50,7 @@ fun securityFloorFor(group: String, name: String, version: String): String? {
         group == "org.jdom" && name == "jdom2" -> floor("securityJdom2")
         group == "org.apache.commons" && name == "commons-lang3" -> floor("securityCommonsLang3")
         group == "org.apache.httpcomponents" && name == "httpclient" -> floor("securityHttpClient")
+        group == "com.squareup.wire" && name == "wire-runtime" && version.startsWith("6.") -> floor("securityWire")
         else -> null
     }?.takeIf { isOlder(version, it) }
 }
