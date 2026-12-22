@@ -33,6 +33,7 @@ securityJose4j = "0.9.7"
 securityJdom2 = "2.0.6.1"
 securityCommonsLang3 = "3.22.0"
 securityHttpClient = "4.5.14"
+securityWire = "6.4.5"
 
 [libraries]
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
