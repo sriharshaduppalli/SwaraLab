@@ -638,22 +638,31 @@ class AndroidAudioEngine(
             player.isLooping = request?.loopBacking == true
             appContext?.let { player.setWakeMode(it, android.os.PowerManager.PARTIAL_WAKE_LOCK) }
             awaitPrepared(player)
-            val pitch = Math.pow(2.0, (request?.keyShiftSemitones ?: 0) / 12.0).toFloat()
-            val speed = (request?.playbackRate ?: 1f).coerceIn(0.5f, 1.5f)
-            // Identity PlaybackParams engages Sonic DSP and stutters on some OEMs.
-            if (pitch != 1f || speed != 1f) {
-                player.playbackParams = player.playbackParams.setPitch(pitch).setSpeed(speed)
-            }
             val punch = request?.punchStartMs ?: 0L
             val preRoll = if (punch > 0L) (request?.preRollMs ?: 0L).coerceAtLeast(0L) else 0L
             val bedStart = (punch - preRoll).coerceAtLeast(0L).toInt()
-            if (bedStart > 0) player.seekTo(bedStart)
+            if (bedStart > 0) awaitSeek(player, bedStart)
             val gain = (request?.trackGain ?: 1f).coerceIn(0f, 1f)
             player.setVolume(gain, gain)
             player
         } catch (_: Exception) {
             runCatching { player.release() }
             null
+        }
+    }
+
+    /**
+     * Apply non-identity pitch/speed only after [MediaPlayer.start]: calling
+     * setPlaybackParams on a prepared (stopped) player can auto-start playback
+     * while the mic is still opening on Android API 23+.
+     */
+    private fun startStreamingPlayer(player: MediaPlayer, request: ArmRequest?) {
+        runCatching { player.start() }
+        val pitch = Math.pow(2.0, (request?.keyShiftSemitones ?: 0) / 12.0).toFloat()
+        val speed = (request?.playbackRate ?: 1f).coerceIn(0.5f, 1.5f)
+        // Identity PlaybackParams engages Sonic DSP and stutters on some OEMs.
+        if (pitch != 1f || speed != 1f) {
+            runCatching { player.playbackParams = player.playbackParams.setPitch(pitch).setSpeed(speed) }
         }
     }
 
@@ -792,7 +801,7 @@ class AndroidAudioEngine(
             // Pre-buffered during count-in / mic open — start with the take.
             mediaPlayer = preparedPlayer
             if (!capturePaused && !pausedForFocusLoss) {
-                runCatching { preparedPlayer.start() }
+                startStreamingPlayer(preparedPlayer, request)
             }
         } else if (!backingInOboe && backingFile?.isFile == true) {
             // Last-resort sync prepare when the parallel job failed.
@@ -800,7 +809,7 @@ class AndroidAudioEngine(
                 val fallback = prepareStreamingPlayer(backingFile, request) ?: return@launch
                 if (activeTake === active && states.value.status.isLive() && mediaPlayer == null) {
                     mediaPlayer = fallback
-                    if (!capturePaused && !pausedForFocusLoss) runCatching { fallback.start() }
+                    if (!capturePaused && !pausedForFocusLoss) startStreamingPlayer(fallback, request)
                 } else {
                     runCatching { fallback.release() }
                 }
@@ -959,6 +968,8 @@ class AndroidAudioEngine(
                 var sampleCursor = 0L
                 var lastUiUpdateMs = 0L
                 var lastHeaderMs = 0L
+                var lastPlayerPollMs = 0L
+                var lastPlayerPosMs = -1L
                 var emptyReads = 0
                 var restartedOnce = false
                 val punchStartMs = request?.punchStartMs ?: 0L
@@ -1106,7 +1117,7 @@ class AndroidAudioEngine(
                                 active.maxPeak = normalizedPeak
                             }
                             val nowMs = System.currentTimeMillis()
-                            if (nowMs - lastHeaderMs >= 2_000L) {
+                            if (nowMs - lastHeaderMs >= 5_000L) {
                                 lastHeaderMs = nowMs
                                 val here = raf.filePointer
                                 writeWavHeader(raf, sampleRate, active.totalAudioBytes)
@@ -1130,15 +1141,24 @@ class AndroidAudioEngine(
                                 } else {
                                     ((bedStartFrame + captureFrames) * 1000L) / sampleRate
                                 }
-                                runCatching {
-                                    val player = mediaPlayer
-                                    if (player != null && player.isPlaying) {
-                                        val wrapped = LoopPlayback.checkLoop(player.currentPosition.toLong(), activeLoop)
-                                        if (wrapped != player.currentPosition.toLong()) {
-                                            player.seekTo(wrapped.toInt())
+                                // Poll MediaPlayer at 250 ms and read currentPosition once:
+                                // polling it too aggressively causes audible stutter on OEM stacks.
+                                if (nowMs - lastPlayerPollMs >= 250L) {
+                                    lastPlayerPollMs = nowMs
+                                    runCatching {
+                                        val player = mediaPlayer
+                                        if (player != null && player.isPlaying) {
+                                            val currentPos = player.currentPosition.toLong()
+                                            val wrapped = LoopPlayback.checkLoop(currentPos, activeLoop)
+                                            if (wrapped != currentPos) {
+                                                player.seekTo(wrapped.toInt())
+                                            }
+                                            lastPlayerPosMs = wrapped
                                         }
-                                        positionMs = wrapped
                                     }
+                                }
+                                if (!backingInOboe && lastPlayerPosMs >= 0L) {
+                                    positionMs = lastPlayerPosMs
                                 }
                                 val remainingPre = ((punchStartMs - positionMs + 999L) / 1000L).toInt()
                                 states.update { state ->

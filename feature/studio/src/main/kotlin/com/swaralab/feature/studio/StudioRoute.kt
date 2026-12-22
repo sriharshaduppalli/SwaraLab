@@ -614,25 +614,27 @@ fun StudioRoute(
         AlertDialog(
             onDismissRequest = { confirmLeave = false },
             title = { Text(copy.keepTake) },
-            text = { Text(copy.keepTakeBody) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmLeave = false
-                        viewModel.keepLiveAndLeave(onBack)
-                    },
-                ) { Text(copy.keepTake) }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(copy.keepTakeBody)
+                    Button(
+                        onClick = {
+                            confirmLeave = false
+                            viewModel.keepLiveAndLeave(onBack)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(copy.keepTake, maxLines = 1) }
+                    OutlinedButton(
                         onClick = {
                             confirmLeave = false
                             viewModel.discardLiveAndLeave(onBack)
                         },
-                    ) { Text(copy.discardTake) }
-                    TextButton(onClick = { confirmLeave = false }) { Text(copy.stayOnStage) }
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(copy.discardTake, maxLines = 1) }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmLeave = false }) { Text(copy.stayOnStage, maxLines = 1) }
             },
         )
     }
@@ -650,44 +652,39 @@ fun StudioRoute(
             onDismissRequest = { confirmReviewLeave = false },
             title = { Text(copy.keepTake) },
             text = {
-                Text(
-                    buildString {
-                        if (pending.silent) append("That pass was almost silent. ")
-                        append(copy.keepTakeBody)
-                        pending.score?.let { append(" Vocal indicators ${it.toInt()}/100; not a song-match score.") }
-                    },
-                )
-            },
-            confirmButton = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        buildString {
+                            if (pending.silent) append("That pass was almost silent. ")
+                            append(copy.keepTakeBody)
+                            pending.score?.let { append(" Vocal indicators ${it.toInt()}/100; not a song-match score.") }
+                        },
+                    )
                     Button(
                         onClick = {
                             confirmReviewLeave = false
                             viewModel.keepPendingTake(onPublish)
                         },
-                    ) {
-                        Text(copy.keepAndMix)
-                    }
-                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(copy.keepAndMix, maxLines = 1) }
+                    OutlinedButton(
                         onClick = {
                             confirmReviewLeave = false
                             viewModel.keepPendingTake()
                         },
-                    ) {
-                        Text(copy.keepTake)
-                    }
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(copy.keepTake, maxLines = 1) }
+                    OutlinedButton(
                         onClick = {
                             confirmReviewLeave = false
                             viewModel.discardPendingTake()
                         },
-                    ) { Text(copy.discardTake) }
-                    TextButton(onClick = { confirmReviewLeave = false }) { Text(copy.stayOnStage) }
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(copy.discardTake, maxLines = 1) }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmReviewLeave = false }) { Text(copy.stayOnStage, maxLines = 1) }
             },
         )
     }
