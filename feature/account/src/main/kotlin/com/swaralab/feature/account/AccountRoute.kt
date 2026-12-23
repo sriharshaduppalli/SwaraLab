@@ -961,15 +961,15 @@ fun AccountRoute(
     pendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("Delete ${target.title}?") },
-            text = { Text("This removes the song and its takes from this phone.") },
+            title = { Text("${copy.delete} ${target.title}?") },
+            text = { Text(copy.deleteSongAsk) },
             confirmButton = {
                 TextButton(
                     onClick = {
                         viewModel.deleteRecording(target.id)
                         pendingDelete = null
                     },
-                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                ) { Text(copy.delete, color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) { Text(copy.cancel) }
@@ -1177,7 +1177,7 @@ private fun SessionCard(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            text = { Text(copy.delete, color = MaterialTheme.colorScheme.error) },
                             onClick = {
                                 menuOpen = false
                                 onDelete()
