@@ -14,6 +14,10 @@ object AppConfig {
 
     const val TRENDING_MANIFEST_URL = "$FEED_BASE_URL/trending.json"
     const val GURUS_MANIFEST_URL = "$FEED_BASE_URL/gurus.json"
+    const val MODELS_MANIFEST_URL = "$FEED_BASE_URL/models.json"
+
+    /** Zero-bill release asset base used as fallback for sideloaded / debug installs. */
+    const val GITHUB_RELEASES_BASE_URL = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download"
 
     /** Contact shown in the privacy notice and used as the mentor-waitlist fallback. */
     const val SUPPORT_EMAIL = "bysel.trader@gmail.com"
