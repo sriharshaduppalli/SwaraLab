@@ -21,7 +21,7 @@ class LrcParserTest {
 
         assertTrue(LrcParser.looksLikeLrc(raw))
         val sheet = LrcParser.parseToSheet(raw)
-        assertEquals(LyricAlignment.USER_SYNCED, sheet.alignment)
+        assertEquals(LyricAlignment.LINE, sheet.alignment)
         assertEquals(3, sheet.lines.size)
 
         assertEquals("First line", sheet.lines[0].text)

@@ -52,7 +52,7 @@ object LrcParser {
         return LyricSheet(
             rawText = lines.joinToString("\n") { it.text },
             lines = lines,
-            alignment = if (lines.isNotEmpty()) LyricAlignment.USER_SYNCED else LyricAlignment.NONE,
+            alignment = if (lines.isNotEmpty()) LyricAlignment.LINE else LyricAlignment.NONE,
         )
     }
 
