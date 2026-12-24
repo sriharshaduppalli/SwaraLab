@@ -44,7 +44,7 @@ import kotlin.math.sqrt
 object LyricVideoRenderer {
     private const val WIDTH = VideoSpec.MASTER_WIDTH
     private const val HEIGHT = VideoSpec.MASTER_HEIGHT
-    private const val FPS = 24
+    private const val FPS = 30
     private const val SURFACE_COLOR = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
 
     private const val TAG = "SwaraLyricVideo"
@@ -467,7 +467,13 @@ object LyricVideoRenderer {
 
             val keyInfo = document.musical.keyName?.let { "Key $it · " }.orEmpty()
             canvas.drawText("${keyInfo}SwaraLab Studio", leftInset + 28f, topInset + 122f, subtitlePaint)
-            canvas.drawText(document.publish.target.name, rightInset - 220f, topInset + 74f, badgePaint)
+            val targetLabel = when (document.publish.target.name) {
+                "REELS" -> "Reels"
+                "SHORTS" -> "Shorts"
+                "WHATSAPP" -> "WhatsApp"
+                else -> "Master"
+            }
+            canvas.drawText(targetLabel, rightInset - 220f, topInset + 74f, badgePaint)
 
             val shownScore = score?.takeIf { it > 0f }
             if (shownScore != null) {

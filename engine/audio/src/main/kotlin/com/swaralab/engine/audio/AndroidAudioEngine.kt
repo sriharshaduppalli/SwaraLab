@@ -582,8 +582,11 @@ class AndroidAudioEngine(
         if (request?.loopBacking == true) return false
         val ext = file.extension.lowercase()
         if (ext in streamedBackingExt) return true
-        // Long WAVs (processed key/tempo beds, ripped imports) also stutter in Oboe.
-        return durationMsOf(file) > 90_000L
+        // On modern 8 GB+ phones, WAV beds up to 8 min (~28–45 MB mono 48 kHz PCM)
+        // stay comfortably in Oboe's single unified clock for sample-accurate sync
+        // with zero MediaPlayer dual-clock drift or stutter. Compressed phone imports
+        // (MP3/M4A/...) and very long WAVs (> 8 min) continue streaming.
+        return durationMsOf(file) > 480_000L
     }
 
     private fun loadBackingBed(request: ArmRequest?, sessionId: String, sampleRate: Int): ShortArray? {
