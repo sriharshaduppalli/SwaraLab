@@ -667,12 +667,21 @@ fun AccountRoute(
                             color = SwaraColors.Card,
                             border = BorderStroke(1.dp, SwaraColors.Line),
                         ) {
-                            Text(
-                                text = name,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = SwaraColors.Ink,
+                            Column(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            )
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = formatDuetPackTitle(name),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = SwaraColors.Ink,
+                                )
+                                Text(
+                                    text = "Duet pack · $name",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SwaraColors.Muted,
+                                )
+                            }
                         }
                     }
                 }
@@ -1188,6 +1197,20 @@ private fun SessionCard(
             }
         }
     }
+}
+
+private fun formatDuetPackTitle(fileName: String): String {
+    val stripped = fileName
+        .removeSuffix(".zip")
+        .removeSuffix(".swaralab")
+        .replace(Regex("[_-]+"), " ")
+        .trim()
+    return stripped.ifEmpty { fileName }
+        .split(' ')
+        .filter { it.isNotEmpty() }
+        .joinToString(" ") { word ->
+            word.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+        }
 }
 
 private fun listInvitePacks(projectsDir: File): List<String> {
