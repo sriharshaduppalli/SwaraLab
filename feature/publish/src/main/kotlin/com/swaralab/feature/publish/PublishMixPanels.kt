@@ -32,6 +32,7 @@ import com.swaralab.domain.port.AudioEngineState
 import com.swaralab.domain.port.ExportKind
 import com.swaralab.ui.AppCopy
 import com.swaralab.ui.ChoiceCard
+import com.swaralab.ui.LocalAppCopy
 import com.swaralab.ui.SwaraColors
 import com.swaralab.ui.VocalHearGraph
 import com.swaralab.ui.VocalHearReadout
@@ -487,6 +488,7 @@ internal fun MixDeskSections(
                     ) { Text("Invite a friend to sing the other part") }
                 }
                 if (state.exportedRelativePath != null) {
+                    val copy = LocalAppCopy.current
                     val isPlaying = audioState.playingRelativePath == state.exportedRelativePath
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -498,14 +500,14 @@ internal fun MixDeskSections(
                                 onClick = viewModel::togglePlayExport,
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(if (isPlaying) "Stop" else "Play")
+                                Text(if (isPlaying) copy.stop else copy.play)
                             }
                         }
                         Button(
                             onClick = { viewModel.shareExportToApps(context) },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("Share")
+                            Text(copy.share)
                         }
                         OutlinedButton(
                             onClick = {
@@ -513,7 +515,7 @@ internal fun MixDeskSections(
                             },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("Save")
+                            Text(copy.save)
                         }
                     }
                     var captionCopied by remember(state.exportedRelativePath, state.target) { mutableStateOf(false) }
@@ -529,7 +531,7 @@ internal fun MixDeskSections(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (captionCopied) "Caption & hashtags copied" else "Copy caption & hashtags")
+                        Text(if (captionCopied) copy.captionCopied else copy.copyCaption)
                     }
                 }
                 state.status?.let { message ->

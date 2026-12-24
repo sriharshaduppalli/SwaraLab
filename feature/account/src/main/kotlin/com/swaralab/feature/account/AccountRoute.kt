@@ -677,7 +677,7 @@ fun AccountRoute(
                                     color = SwaraColors.Ink,
                                 )
                                 Text(
-                                    text = "Duet pack · $name",
+                                    text = "${copy.duetPack} · $name",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SwaraColors.Muted,
                                 )
@@ -689,7 +689,7 @@ fun AccountRoute(
             }
             YouPageTab.STUDIO -> {
                 Text(
-                    text = "Account on this phone",
+                    text = copy.accountSection,
                     style = MaterialTheme.typography.titleMedium,
                     color = SwaraColors.Ink,
                 )
@@ -830,7 +830,7 @@ fun AccountRoute(
                 ThemeSwatchGrid(selected = themeId, onSelect = onTheme)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Storage & data",
+                    text = copy.storageSection,
                     style = MaterialTheme.typography.titleMedium,
                     color = SwaraColors.Ink,
                 )
@@ -855,7 +855,7 @@ fun AccountRoute(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "About & legal",
+                    text = copy.aboutSection,
                     style = MaterialTheme.typography.titleMedium,
                     color = SwaraColors.Ink,
                 )
