@@ -1,5 +1,6 @@
 package com.swaralab.domain.usecase
 
+import com.swaralab.domain.audio.LrcParser
 import com.swaralab.domain.command.RejectReason
 import com.swaralab.domain.command.SessionCommand
 import com.swaralab.domain.command.SessionEdit
@@ -239,10 +240,24 @@ class UpdateLyrics(
 ) {
     suspend operator fun invoke(id: String, text: String): SessionEdit {
         val document = sessions.load(id) ?: return SessionEdit.Rejected(RejectReason.UNKNOWN_SESSION)
+        val sheet = if (LrcParser.looksLikeLrc(text)) {
+            val lrcSheet = LrcParser.parseToSheet(text)
+            if (lrcSheet.lines.isNotEmpty()) {
+                lrcSheet.copy(lines = lrcSheet.lines.map { it.copy(id = ids.newId()) })
+            } else {
+                buildPlainOrLineSheet(text)
+            }
+        } else {
+            buildPlainOrLineSheet(text)
+        }
+        return applyAndSave(reducer, sessions, document, SessionCommand.SetLyrics(sheet))
+    }
+
+    private fun buildPlainOrLineSheet(text: String): LyricSheet {
         val parsed = parseLyricLines(text, ids)
         val hasTimedLines = parsed.any { it.startMs != null }
         val normalizedRaw = parsed.joinToString("\n") { it.text }
-        val sheet = LyricSheet(
+        return LyricSheet(
             rawText = normalizedRaw,
             lines = parsed,
             alignment = when {
@@ -251,7 +266,6 @@ class UpdateLyrics(
                 else -> LyricAlignment.MANUAL
             },
         )
-        return applyAndSave(reducer, sessions, document, SessionCommand.SetLyrics(sheet))
     }
 }
 
