@@ -21,6 +21,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -513,6 +515,21 @@ internal fun MixDeskSections(
                         ) {
                             Text("Save")
                         }
+                    }
+                    var captionCopied by remember(state.exportedRelativePath, state.target) { mutableStateOf(false) }
+                    TextButton(
+                        onClick = {
+                            val caption = PublishCaption.build(
+                                title = state.title,
+                                target = state.target,
+                            )
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("SwaraLab caption", caption))
+                            captionCopied = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (captionCopied) "Caption & hashtags copied" else "Copy caption & hashtags")
                     }
                 }
                 state.status?.let { message ->
