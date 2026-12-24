@@ -17,6 +17,8 @@ object PublishCaption {
             PublishTarget.REELS -> "#Reels #SingingReels #CoverSong"
             PublishTarget.SHORTS -> "#Shorts #YouTubeShorts #SingingCover"
             PublishTarget.WHATSAPP -> "#Music #CoverSong"
+            PublishTarget.SQUARE -> "#Music #SingingCover #CoverSong"
+            PublishTarget.LANDSCAPE -> "#Music #Vocals #LiveCover"
             PublishTarget.MASTER -> "#Music #Vocals #CoverSong"
         }
         return "$cleanTitle$keyPart — sung with SwaraLab 🎤\n$platformTags #SwaraLab #Karaoke"
