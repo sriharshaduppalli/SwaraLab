@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -852,6 +853,7 @@ fun PublishRoute(
     audio: AudioEngine,
     invitePack: InvitePack,
     onBack: () -> Unit,
+    onExportReady: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val viewModel: PublishViewModel = viewModel(
@@ -878,6 +880,10 @@ fun PublishRoute(
     DisposableEffect(state.busy) {
         view.keepScreenOn = state.busy
         onDispose { view.keepScreenOn = false }
+    }
+
+    LaunchedEffect(state.exportedRelativePath) {
+        if (state.exportedRelativePath != null) onExportReady()
     }
 
     DisposableEffect(viewModel, lifecycleOwner) {

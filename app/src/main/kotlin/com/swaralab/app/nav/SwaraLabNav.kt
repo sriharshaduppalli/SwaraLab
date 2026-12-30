@@ -53,6 +53,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.swaralab.app.TakeRecordingService
 import com.swaralab.app.graph.SwaraLabGraph
+import com.swaralab.app.play.PlayReviewPrompt
 import com.swaralab.app.ui.ExploreRoute
 import com.swaralab.app.ui.GuruRoute
 import com.swaralab.app.ui.HomeRoute
@@ -515,6 +516,9 @@ fun SwaraLabNav(graph: SwaraLabGraph) {
                     audio = graph.audio,
                     invitePack = graph.invitePack,
                     onBack = { nav.popBackStack() },
+                    onExportReady = {
+                        (context as? android.app.Activity)?.let(PlayReviewPrompt::recordHappyMoment)
+                    },
                 )
             }
             composable(
