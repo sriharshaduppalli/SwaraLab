@@ -8,8 +8,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.swaralab.app.nav.SwaraLabNav
+import com.swaralab.app.play.PlayAppUpdateController
 
 class MainActivity : ComponentActivity() {
+    private lateinit var playUpdateController: PlayAppUpdateController
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         enableEdgeToEdge(
@@ -17,6 +20,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        playUpdateController = PlayAppUpdateController(this).also { it.register() }
         val graph = (application as SwaraLabApplication).graph
         var ready = false
         splash.setKeepOnScreenCondition { !ready }
@@ -24,5 +28,15 @@ class MainActivity : ComponentActivity() {
             ready = true
             SwaraLabNav(graph)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        playUpdateController.onResume()
+    }
+
+    override fun onDestroy() {
+        playUpdateController.unregister()
+        super.onDestroy()
     }
 }

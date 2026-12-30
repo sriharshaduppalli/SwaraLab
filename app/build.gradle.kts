@@ -178,6 +178,8 @@ dependencies {
     implementation(libs.splashscreen)
     implementation(libs.core.ktx)
     implementation(libs.profileinstaller)
+    implementation(libs.play.app.update.ktx)
+    implementation(libs.play.review.ktx)
     debugImplementation(libs.compose.ui.tooling)
     testImplementation(libs.junit)
 }
