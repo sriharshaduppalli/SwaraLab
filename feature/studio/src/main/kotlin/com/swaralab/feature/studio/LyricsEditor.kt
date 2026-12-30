@@ -1,8 +1,12 @@
 package com.swaralab.feature.studio
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
@@ -22,10 +26,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.swaralab.domain.audio.LrcParser
 import com.swaralab.domain.model.LyricLine
 import com.swaralab.domain.usecase.encodeLyricLines
 import com.swaralab.domain.usecase.parseLyricClock
+import com.swaralab.ui.LocalAppCopy
 import com.swaralab.ui.SwaraColors
 import java.util.UUID
 import kotlinx.coroutines.delay
@@ -36,12 +43,15 @@ data class EditableLyricLine(
     val text: String,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LyricsEditor(
     initialLines: List<LyricLine>,
     onSave: (String) -> Unit,
     extraActions: @Composable () -> Unit = {},
 ) {
+    val copy = LocalAppCopy.current
+    val context = LocalContext.current
     var lines by remember(initialLines) {
         mutableStateOf(
             if (initialLines.isEmpty()) {
@@ -74,12 +84,12 @@ fun LyricsEditor(
             style = MaterialTheme.typography.bodyMedium,
             color = SwaraColors.Muted,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!tapSyncRunning) {
+        if (!tapSyncRunning) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedButton(
                     onClick = {
                         tapSyncLineIndex = 0
@@ -88,7 +98,7 @@ fun LyricsEditor(
                         tapSyncRunning = true
                     },
                 ) {
-                    Text("Start Tap-Sync timer")
+                    Text(copy.startTapSync)
                 }
                 OutlinedButton(
                     onClick = {
@@ -97,9 +107,40 @@ fun LyricsEditor(
                         }
                     },
                 ) {
-                    Text("Auto-space 4.5s")
+                    Text(copy.autoSpace)
                 }
-            } else {
+                OutlinedButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clip = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                        if (clip.isBlank()) return@OutlinedButton
+                        val parsed = if (LrcParser.looksLikeLrc(clip)) {
+                            LrcParser.parseToSheet(clip).lines.map { lrc ->
+                                EditableLyricLine(
+                                    startTimeMs = lrc.startMs ?: 0L,
+                                    text = lrc.text,
+                                )
+                            }
+                        } else {
+                            clip.lines()
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .mapIndexed { idx, lineText ->
+                                    EditableLyricLine(startTimeMs = idx * 4_500L, text = lineText)
+                                }
+                        }
+                        if (parsed.isNotEmpty()) lines = parsed
+                    },
+                ) {
+                    Text(copy.pasteLrc)
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val targetIdx = tapSyncLineIndex.coerceIn(0, lines.lastIndex)
                 Button(
                     onClick = {
@@ -118,7 +159,7 @@ fun LyricsEditor(
                     Text("Stamp line ${targetIdx + 1} (${formatEditorTime(tapSyncElapsedMs)})")
                 }
                 TextButton(onClick = { tapSyncRunning = false }) {
-                    Text("Done")
+                    Text(copy.done)
                 }
             }
         }
@@ -148,7 +189,7 @@ fun LyricsEditor(
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Add line")
+            Text(copy.addLine)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
@@ -159,7 +200,7 @@ fun LyricsEditor(
                     onSave(encodeLyricLines(saved))
                 },
             ) {
-                Text("Save lyrics")
+                Text(copy.saveLyrics)
             }
             extraActions()
         }
@@ -173,6 +214,7 @@ private fun LyricEditorItem(
     onTimeChange: (Long) -> Unit,
     onDelete: () -> Unit,
 ) {
+    val copy = LocalAppCopy.current
     var timeText by remember(line.id, line.startTimeMs) {
         mutableStateOf(formatEditorTime(line.startTimeMs))
     }
@@ -189,16 +231,16 @@ private fun LyricEditorItem(
             },
             modifier = Modifier.width(88.dp),
             singleLine = true,
-            label = { Text("Time") },
+            label = { Text(copy.timeLabel) },
         )
         OutlinedTextField(
             value = line.text,
             onValueChange = onTextChange,
             modifier = Modifier.weight(1f),
             singleLine = true,
-            label = { Text("Line") },
+            label = { Text(copy.lineLabel) },
         )
-        TextButton(onClick = onDelete) { Text("Del") }
+        TextButton(onClick = onDelete) { Text(copy.delShort) }
     }
 }
 
