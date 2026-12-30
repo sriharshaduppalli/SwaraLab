@@ -86,14 +86,14 @@ fun StorageScreen(
                         modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
                     )
                     Button(onClick = onBackup, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text("Back up all my songs")
+                        Text(copy.backupAllSongs)
                     }
                     OutlinedButton(
                         onClick = onRestore,
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     ) {
-                        Text("Restore from a backup")
+                        Text(copy.restoreBackup)
                     }
                     if (busy) {
                         Text(
@@ -114,7 +114,7 @@ fun StorageScreen(
                                 color = SwaraColors.Teal,
                                 modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                             )
-                            TextButton(onClick = onDismissNotice) { Text("Dismiss") }
+                            TextButton(onClick = onDismissNotice) { Text(copy.dismiss) }
                         }
                     }
                 }
