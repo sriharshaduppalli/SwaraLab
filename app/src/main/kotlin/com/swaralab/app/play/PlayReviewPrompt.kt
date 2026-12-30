@@ -2,6 +2,7 @@ package com.swaralab.app.play
 
 import android.app.Activity
 import android.content.Context
+import androidx.core.content.edit
 import com.google.android.play.core.review.ReviewManagerFactory
 
 /**
@@ -30,14 +31,14 @@ object PlayReviewPrompt {
         val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val count = prefs.getInt(KEY_EXPORT_COUNT, 0) + 1
         val lastPromptMs = prefs.getLong(KEY_LAST_PROMPT_MS, 0L)
-        prefs.edit().putInt(KEY_EXPORT_COUNT, count).apply()
+        prefs.edit { putInt(KEY_EXPORT_COUNT, count) }
         if (!shouldRequestReview(count, lastPromptMs, nowMs)) return
 
         runCatching {
             val manager = ReviewManagerFactory.create(activity)
             manager.requestReviewFlow().addOnSuccessListener { reviewInfo ->
                 if (!activity.isFinishing && !activity.isDestroyed) {
-                    prefs.edit().putLong(KEY_LAST_PROMPT_MS, nowMs).apply()
+                    prefs.edit { putLong(KEY_LAST_PROMPT_MS, nowMs) }
                     manager.launchReviewFlow(activity, reviewInfo)
                 }
             }
